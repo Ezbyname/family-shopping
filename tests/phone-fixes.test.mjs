@@ -139,7 +139,9 @@ test('openReportModal handler is intact (reversible change)', () => ok(/window\.
 test('"תקן" buttons remain', () => { ok(app.includes('✏️ תקן</button>')); ok(app.includes('✏️ תקן אישי</button>')); });
 test('every navigateToStoreDirect call site passes the city', () => {
   const calls = app.split('\n').filter(l => /navigateToStoreDirect\(/.test(l) && !/window\.navigateToStoreDirect\s*=/.test(l));
-  ok(calls.length >= 4, `found ${calls.length} call sites`);
+  // 3 since FS-CART-BRANCH-NAV-001: basket-compare hero + every ranked card now share
+  // one call site (window._bcNav); store-details row (_sdNav) and modal (navigateToStore).
+  ok(calls.length >= 3, `found ${calls.length} call sites`);
   for (const l of calls) ok(/city/.test(l), `call site without city: ${l.trim().slice(0, 100)}`);
 });
 test('price rows use storeRowTitle', () => { ok(app.includes('storeRowTitle(p)')); ok(app.includes("from './js/store-ui.js'")); });

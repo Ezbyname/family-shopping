@@ -68,6 +68,27 @@ export function navDestination({ lat, lng, address, city, name } = {}) {
   return { kind: 'name', query: label.join(', ') };
 }
 
+// Navigation data for ONE basket-compare branch, taken only from that branch's own
+// fields (FS-CART-BRANCH-NAV-001). Returns null when the branch has no reliable
+// location — the caller then shows no navigation action:
+//   1. usable lat/lng (not flagged approximateLocation) → navigate by coordinates
+//   2. else a specific street address (+ city)           → navigate by address
+//   3. else null — city alone or chain/branch name alone is never a branch location
+const ADDR_PLACEHOLDER = /לא זמינה|unavailable/i;
+export function branchNavTarget(s) {
+  if (!s) return null;
+  const clean   = v => { const t = String(v ?? '').trim(); return t && !ADDR_PLACEHOLDER.test(t) ? t : ''; };
+  const address = clean(s.address);
+  const city    = clean(s.city);
+  const lat = s.latitude ?? s.lat, lng = s.longitude ?? s.lng;
+  if (s.approximateLocation !== true && hasUsableCoords(lat, lng)) {
+    return { lat: Number(lat), lng: Number(lng), address, city };
+  }
+  const names = [s.chainName, s.storeName].map(clean).filter(Boolean);
+  if (!address || address === city || names.includes(address)) return null;
+  return { lat: null, lng: null, address, city };
+}
+
 export function googleMapsUrl(dest) {
   if (!dest) return null;
   if (dest.kind === 'coords') {

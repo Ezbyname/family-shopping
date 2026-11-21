@@ -1,6 +1,6 @@
 import { pdHasLoc as _pdHasLocFn, pdInitialMode, pdEffectiveRadius as pdEffR, pdCacheKey as pdCKFn, pdRowEligible, pdBuildRequestUrl, pdExtractRows, pdNameFallbackUrl, pdShouldUseFallback, pdFallbackRows, pdEmptyStateKind, pdGpsErrorKind } from './js/pd-location.js';
 import { bpSelectName, bpConsumeBatches, bpFetchCorpus, bpIsIncompleteHebrewCorpus } from './js/bp-search.js';
-import { storeRowTitle, storeAddressLine, navDestination, googleMapsUrl, wazeUrl, NAV_ICON_GOOGLE, NAV_ICON_WAZE } from './js/store-ui.js';
+import { storeRowTitle, storeAddressLine, navDestination, branchNavTarget, googleMapsUrl, wazeUrl, NAV_ICON_GOOGLE, NAV_ICON_WAZE } from './js/store-ui.js';
 import { bpSelectBroadCandidates, IL_BRAND_TOKENS } from './js/bp-intent.js';
 import { bpDedupeProducts, bpPickerView, bpPage, RESULT_CAP, PICKER_INITIAL } from './js/bp-results.js';
 import { bpTranslate } from './js/bp-translation.js';
@@ -8226,9 +8226,28 @@ let _bcAllResults = [];
 let _bcShownCount = 0;
 const _BC_PAGE = 10;
 
+// ── Per-branch navigation for basket compare (FS-CART-BRANCH-NAV-001) ────────
+// Every hero/card registers ITS OWN branch's location under its own key; the button
+// carries only that key. No location text is inlined into onclick — the previous
+// inline JSON.stringify("…") strings closed the double-quoted onclick attribute early,
+// leaving a truncated handler. Branches without reliable location get no button.
+let _bcNavTargets = {};
+function _bcNavButton(key, s, name, cls, label, style = '') {
+  const t = branchNavTarget(s);
+  if (!t) return '';
+  _bcNavTargets[key] = { ...t, name: name || '' };
+  return `<button class="${cls}"${style ? ` style="${style}"` : ''} onclick="_bcNav('${key}')">${label}</button>`;
+}
+window._bcNav = function(key) {
+  const t = _bcNavTargets[key];
+  if (!t) return;
+  navigateToStoreDirect(t.lat, t.lng, t.address, t.name, t.city);
+};
+
 function _renderBasketCompare(data, requestItems) {
   const body = document.getElementById('bc-body');
   if (!body) return;
+  _bcNavTargets = {};
 
   const results  = data.results || [];
   const full     = results.filter(s => !(s.missingItems?.length));
@@ -8274,7 +8293,7 @@ function _renderBasketCompare(data, requestItems) {
       ${savingVsNext > 0.05 ? `<div class="bc-hero-saving">חסכת ₪${savingVsNext.toFixed(2)} לעומת הסופר הבא</div>` : ''}
       ${savingVsMax  > 0.05 ? `<div class="bc-hero-note">אפשר לחסוך עד ₪${savingVsMax.toFixed(2)} לעומת הסופר היקר ביותר</div>` : ''}
       <div class="bc-hero-actions">
-        <button class="bc-hero-btn" onclick="navigateToStoreDirect(${cheapest.latitude},${cheapest.longitude},${JSON.stringify(cheapest.address||'')},${JSON.stringify(nameLine)},${JSON.stringify(cheapest.city||'')})">🗺 נווט</button>
+        ${_bcNavButton('hero', cheapest, nameLine, 'bc-hero-btn', '🗺 נווט')}
         <button class="bc-hero-btn ghost" onclick="_bcToggleBreakdown(0)">📋 פירוט</button>
       </div>
     </div>`;
@@ -8351,6 +8370,7 @@ function _bcRenderCard(s, rank, bestTotal, isChampion) {
     <div class="bc-rank-meta">
       ${addrLine ? `<span>📍 ${esc(addrLine)}</span>` : s.city ? `<span>${esc(s.city)}</span>` : ''}
       ${s.distanceKm != null ? `<span>🚗 ${s.distanceKm} ק"מ</span>` : ''}
+      ${_bcNavButton('c' + rank, s, s.chainName || '', 'bc-expand-btn', '🗺 נווט לסניף', 'display:inline-block;padding:0')}
     </div>
     <div class="bc-rank-footer">
       <div class="bc-rank-items">
@@ -8372,10 +8392,6 @@ function _bcRenderCard(s, rank, bestTotal, isChampion) {
         <span class="bc-item-qty"></span>
         <span class="bc-item-price missing">לא זמין</span>
       </div>`).join('')}
-      ${s.latitude && s.longitude ? `<button class="bc-action-btn" style="margin-top:8px"
-        onclick="navigateToStoreDirect(${s.latitude},${s.longitude},${JSON.stringify(s.address||'')},${JSON.stringify(s.chainName||'')},${JSON.stringify(s.city||'')})">
-        🗺 נווט לחנות זו
-      </button>` : ''}
     </div>
   </div>`;
 }
