@@ -2370,6 +2370,74 @@ window.toast=function(msg){
   window._toastT=setTimeout(()=>t.classList.remove('show'),2200);
 };
 
+// ── App-style confirmation dialog (FS-UX-DIALOG-001) ─────────────────────────
+// Replaces native confirm(), which shows the browser hostname and breaks the app
+// look. Reuses the existing .confirm-modal-* bottom-sheet styles (styles.css) and
+// builds its own markup on first use, so no index.html change is needed.
+// Resolves true ONLY via the confirm button; the cancel button, backdrop tap and
+// Escape all resolve false. Each dialog settles exactly once, so a rapid double
+// tap on confirm cannot run the caller's action twice.
+let _appConfirmSettle = null;
+function appConfirm({ title, body = '', confirmLabel, cancelLabel = 'ביטול', icon = '' }) {
+  if (_appConfirmSettle) _appConfirmSettle(false);   // a newer dialog supersedes an open one
+  let ov = document.getElementById('app-confirm-overlay');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'app-confirm-overlay';
+    ov.className = 'confirm-modal-overlay';
+    ov.style.zIndex = '1200';                          // above sheets/overlays (ip-preview is 950)
+    ov.setAttribute('dir', 'rtl');
+    ov.innerHTML = `<div class="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="app-confirm-title" aria-describedby="app-confirm-body">
+        <div class="confirm-modal-handle"></div>
+        <div class="confirm-modal-icon" id="app-confirm-icon"></div>
+        <div class="confirm-modal-title" id="app-confirm-title"></div>
+        <div id="app-confirm-body" style="font-size:14px;color:var(--muted);text-align:center;white-space:pre-line;line-height:1.5;margin-bottom:20px"></div>
+        <div class="confirm-btns">
+          <button type="button" class="confirm-btn-cancel" id="app-confirm-cancel"></button>
+          <button type="button" class="confirm-btn-delete" id="app-confirm-ok"></button>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+  }
+  const iconEl    = document.getElementById('app-confirm-icon');
+  const cancelBtn = document.getElementById('app-confirm-cancel');
+  const okBtn     = document.getElementById('app-confirm-ok');
+  // textContent only — titles/bodies may contain user data (e.g. group names)
+  iconEl.textContent = icon;
+  iconEl.style.display = icon ? '' : 'none';
+  document.getElementById('app-confirm-title').textContent = title;
+  document.getElementById('app-confirm-body').textContent  = body;
+  cancelBtn.textContent = cancelLabel;
+  okBtn.textContent     = confirmLabel;
+
+  return new Promise(resolve => {
+    let done = false;
+    const onKey      = e => { if (e.key === 'Escape') settle(false); };
+    const onBackdrop = e => { if (e.target === ov) settle(false); };
+    const onCancel   = () => settle(false);
+    const onOk       = () => settle(true);
+    function settle(value) {
+      if (done) return;
+      done = true;
+      if (_appConfirmSettle === settle) _appConfirmSettle = null;
+      ov.classList.remove('show');
+      document.removeEventListener('keydown', onKey);
+      ov.removeEventListener('click', onBackdrop);
+      cancelBtn.removeEventListener('click', onCancel);
+      okBtn.removeEventListener('click', onOk);
+      resolve(value);
+    }
+    _appConfirmSettle = settle;
+    document.addEventListener('keydown', onKey);
+    ov.addEventListener('click', onBackdrop);
+    cancelBtn.addEventListener('click', onCancel);
+    okBtn.addEventListener('click', onOk);
+    ov.classList.add('show');
+    try { cancelBtn.focus(); } catch (_) {}            // safe default focus
+  });
+}
+window.appConfirm = appConfirm;
+
 
 // ══════════════════════════════════════════════════
 // PROFILE & AVATAR SYSTEM
@@ -3662,12 +3730,17 @@ window._ipPrevChooseAnother = function() {
   if (itemId && enc !== null) openBrandPicker('attach', itemId, enc);
 };
 
-window._ipPrevAskRemove = function() {
-  if (confirm('האם אתה בטוח שברצונך להסיר את המוצר?')) {
-    const itemId = _ipPrevItemId;
-    closeIpPreview();
-    if (itemId) clearItemProduct(itemId);
-  }
+window._ipPrevAskRemove = async function() {
+  const itemId = _ipPrevItemId;   // captured now — the dialog is async (FS-UX-DIALOG-001)
+  const ok = await appConfirm({
+    title: 'הסרת מוצר',
+    body: 'האם אתה בטוח שברצונך להסיר את המוצר?',
+    confirmLabel: 'הסר מוצר',
+    icon: '🗑',
+  });
+  if (!ok) return;
+  closeIpPreview();
+  if (itemId) clearItemProduct(itemId);
 };
 
 // Override addItem to include attribution and activity
@@ -5699,7 +5772,13 @@ function _renderGroupSheet() {
 
 // Leave group — removes member from Firebase then resets to onboarding
 window.confirmLeaveGroup = async function() {
-  if (!confirm(`עזוב את "${groupName}"?\n\nתוכל להצטרף מחדש בעזרת הקוד.`)) return;
+  const ok = await appConfirm({                      // FS-UX-DIALOG-001
+    title: 'עזיבת קבוצה',
+    body: `עזוב את "${groupName}"?\nתוכל להצטרף מחדש בעזרת הקוד.`,
+    confirmLabel: 'עזוב קבוצה',
+    icon: '🚪',
+  });
+  if (!ok) return;
   closeGroupSheet();
   try {
     await remove(ref(db, `groups/${groupId}/members/${myId}`));
