@@ -182,6 +182,22 @@ export function pdShouldUseFallback(prices, pdName, mode) {
 }
 
 /**
+ * Price rows from a name-search fallback response, accepted ONLY from the product
+ * whose barcode exactly matches the requested one (FS-PD-WRONG-PRODUCT-001).
+ * Barcode identity is authoritative: when no result matches, the sheet gets no
+ * rows — never the first (or any other) product's prices.
+ *
+ * @param {object|null} data     parsed `/api/prices?q=` response ({ results: [...] })
+ * @param {string}      barcode  barcode the sheet was opened for
+ * @returns {Array}
+ */
+export function pdFallbackRows(data, barcode) {
+  const want = String(barcode);
+  const match = (data?.results || []).find(r => r?.barcode != null && String(r.barcode) === want);
+  return match?.prices || [];
+}
+
+/**
  * Which empty state the price-detail sheet should render when it has no rows.
  * Radius mode without a saved location is NOT "no prices" — the request was
  * never made, so the user must be asked for a location instead.
@@ -189,14 +205,21 @@ export function pdShouldUseFallback(prices, pdName, mode) {
  * While a current-location request from the sheet is in flight or has failed,
  * the radius tab shows that GPS state instead — never the generic "no prices".
  *
- * @param {string|null|undefined} blocked  `blocked` from pdBuildRequestUrl / _pdFetchPrices
+ * A radius/city request that completed with zero rows is 'no-prices-in-scope'
+ * (FS-SEARCH-PHONE-001): only the selected area is empty — official prices may
+ * still exist nationally, so the sheet must not claim there are none.
+ *
+ * @param {string|null|undefined} blocked  `blocked` from pdBuildRequestUrl / _pdFetchPrices,
+ *                                         or 'request-failed' when the request did not complete
  * @param {'city'|'radius'|'all'} mode
  * @param {'idle'|'locating'|'location-error'} [gpsState]  System-2 current-location state
- * @returns {'location-required'|'locating'|'location-error'|'no-prices'}
+ * @returns {'location-required'|'locating'|'location-error'|'no-prices-in-scope'|'no-prices'}
  */
 export function pdEmptyStateKind(blocked, mode, gpsState = 'idle') {
   if (mode === 'radius' && (gpsState === 'locating' || gpsState === 'location-error')) return gpsState;
-  return (mode === 'radius' && blocked === 'no-location') ? 'location-required' : 'no-prices';
+  if (mode === 'radius' && blocked === 'no-location') return 'location-required';
+  if ((mode === 'radius' || mode === 'city') && !blocked) return 'no-prices-in-scope';
+  return 'no-prices';
 }
 
 /**

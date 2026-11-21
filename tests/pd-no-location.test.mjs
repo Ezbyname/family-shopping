@@ -55,21 +55,25 @@ function render({ prices = [], blocked = null, mode = 'radius', online = true })
   const factory = new Function(
     'document', 'navigator', '_pdLastUpdateBy', '_pdFromCache', '_pcGet', 'PRICE_CACHE_TTL', '_pdBarcode',
     '_pdName', '_pdPrices', '_pdBlocked', '_pdMode', '_pdGpsState', 'pdEmptyStateKind', 'esc', '_jsAttr',
+    'pdEffR', '_radiusExplicitlySet', '_nearbyRadius',
     `${extractFn('_renderPriceDetail')}\nreturn _renderPriceDetail;`
   );
   factory({ getElementById: () => body }, { onLine: online }, null, false, () => null, 0, '7290004131074',
-    'חלב', prices, blocked, mode, 'idle', pd.pdEmptyStateKind, s => s, s => JSON.stringify(s))();
+    'חלב', prices, blocked, mode, 'idle', pd.pdEmptyStateKind, s => s, s => JSON.stringify(s),
+    pd.pdEffectiveRadius, true, 10)();
   return body.innerHTML;
 }
 const GENERIC = 'אין מחירים זמינים';
 const CTA     = 'בחר מיקום כדי לראות מחירים לפי מרחק';
+const SCOPED_RADIUS = 'אין מחירים בטווח של 10 ק״מ';   // FS-SEARCH-PHONE-001
+const SCOPED_CITY   = 'אין מחירים בערים שנבחרו';
 
 console.log('\nFS-LOC-DIST-002 — System-2 no-location state');
 
-await test('pdEmptyStateKind: radius + no-location → location-required; everything else → no-prices', () => {
+await test('pdEmptyStateKind: radius + no-location → location-required; completed radius request → no-prices-in-scope', () => {
   eq(pd.pdEmptyStateKind('no-location', 'radius'), 'location-required');
-  eq(pd.pdEmptyStateKind(null, 'radius'), 'no-prices');
-  eq(pd.pdEmptyStateKind(undefined, 'radius'), 'no-prices');
+  eq(pd.pdEmptyStateKind(null, 'radius'), 'no-prices-in-scope');
+  eq(pd.pdEmptyStateKind(undefined, 'radius'), 'no-prices-in-scope');
   eq(pd.pdEmptyStateKind('no-cities', 'city'), 'no-prices');
   eq(pd.pdEmptyStateKind('no-location', 'all'), 'no-prices');
 });
@@ -108,30 +112,31 @@ await test('5. HTTP/API failure → null result (not blocked) → never the loca
   const l = loadFetch({ fetchImpl: async () => ({ ok: false, status: 500, json: async () => ({}) }) });
   const r = await l.fetchPrices('7290004131074');
   eq(r, null, 'failure stays distinguishable from blocked');
-  const html = render({ blocked: r?.blocked || null });
+  const html = render({ blocked: r ? (r.blocked || null) : 'request-failed' });  // app.js mapping
   ok(!html.includes(CTA), 'failure does not ask for a location');
+  ok(!html.includes(SCOPED_RADIUS), 'failure is not reported as an empty radius');
 });
 
-await test('6. genuine zero rows with valid location → real zero-results state', async () => {
+await test('6. genuine zero rows with valid location → scoped zero-results state (FS-SEARCH-PHONE-001)', async () => {
   const l = loadFetch({ fetchImpl: async () => jsonRes({ prices: [] }) });
   const r = await l.fetchPrices('7290004131074');
   eq(l.calls.length, 1, 'request was made'); eq(r.prices.length, 0); eq(r.blocked, undefined);
   const html = render({ blocked: r.blocked || null });
-  ok(html.includes(GENERIC), 'real zero state shown'); ok(!html.includes(CTA));
+  ok(html.includes(SCOPED_RADIUS), 'scoped zero state shown'); ok(!html.includes(GENERIC)); ok(!html.includes(CTA));
 });
 
-await test('7. city chip untouched; city mode empty still uses its existing state', async () => {
+await test('7. city chip untouched; city mode empty shows the scoped city state', async () => {
   const l = loadFetch({ location: null, fetchImpl: async () => jsonRes({ prices: [] }) });
   await l.fetchPrices('7290004131074');
   eq(JSON.stringify(l.cities), JSON.stringify(['חיפה']), 'selected cities unchanged');
   const html = render({ mode: 'city', blocked: null });
-  ok(html.includes(GENERIC) && !html.includes(CTA), 'city mode unaffected');
+  ok(html.includes(SCOPED_CITY) && !html.includes(GENERIC) && !html.includes(CTA), 'scoped city state, no location CTA');
 });
 
 await test('8. offline keeps the existing offline message (unchanged)', async () => {
   const l = loadFetch({ online: false, fetchImpl: async () => jsonRes({ prices: [] }) });
   eq(await l.fetchPrices('7290004131074'), null);
-  ok(render({ online: false }).includes('אין חיבור — לא ניתן לחפש מחירים'));
+  ok(render({ online: false, blocked: 'request-failed' }).includes('אין חיבור — לא ניתן לחפש מחירים'));
 });
 
 await test('9. every sheet result assignment carries blocked (no stale state)', () => {

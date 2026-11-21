@@ -1,4 +1,4 @@
-import { pdHasLoc as _pdHasLocFn, pdInitialMode, pdEffectiveRadius as pdEffR, pdCacheKey as pdCKFn, pdRowEligible, pdBuildRequestUrl, pdExtractRows, pdNameFallbackUrl, pdShouldUseFallback, pdEmptyStateKind, pdGpsErrorKind } from './js/pd-location.js';
+import { pdHasLoc as _pdHasLocFn, pdInitialMode, pdEffectiveRadius as pdEffR, pdCacheKey as pdCKFn, pdRowEligible, pdBuildRequestUrl, pdExtractRows, pdNameFallbackUrl, pdShouldUseFallback, pdFallbackRows, pdEmptyStateKind, pdGpsErrorKind } from './js/pd-location.js';
 import { bpSelectName, bpConsumeBatches, bpFetchCorpus, bpIsIncompleteHebrewCorpus } from './js/bp-search.js';
 import { storeRowTitle, storeAddressLine, navDestination, googleMapsUrl, wazeUrl, NAV_ICON_GOOGLE, NAV_ICON_WAZE } from './js/store-ui.js';
 import { bpSelectBroadCandidates, IL_BRAND_TOKENS } from './js/bp-intent.js';
@@ -7151,7 +7151,7 @@ let _pdSort         = 'cheapest';
 let _pdFilters      = new Set();
 let _pdPrices       = [];
 let _pdFromCache    = false;
-let _pdBlocked      = null;   // 'no-location' | 'no-cities' | null — why no request was made
+let _pdBlocked      = null;   // 'no-location' | 'no-cities' | 'request-failed' | null — why there is no completed request
 let _pdUnsub        = null;   // Firebase real-time unsub
 let _pdLastUpdateBy = null;   // track who just updated for notification
 let _pdMode         = 'all';  // 'city' | 'radius' | 'all' — recomputed on each open
@@ -7232,8 +7232,8 @@ async function _pdFetchPrices(barcode, forceRefresh = false) {
         if (fallbackUrl) {
           const res  = await fetch(fallbackUrl, { signal: AbortSignal.timeout(10000) });
           const data = await res.json();
-          const match = (data.results || []).find(r => r.barcode === barcode) || data.results?.[0];
-          prices = (match?.prices || [])
+          // Exact barcode match only — never another product's prices (FS-PD-WRONG-PRODUCT-001)
+          prices = pdFallbackRows(data, barcode)
             .filter(p => (p.displayPrice || p.price || 0) > 0)
             .filter(p => pdRowEligible(p, _pdMode));
         }
@@ -7325,9 +7325,9 @@ function _pdRefreshPrices() {
   _pdFetchPrices(_pdBarcode).then(result => {
     _pdPrices    = result?.prices || [];
     _pdFromCache = result?.fromCache || false;
-    _pdBlocked   = result?.blocked || null;
+    _pdBlocked   = result ? (result.blocked || null) : 'request-failed';
     _renderPriceDetail();
-  }).catch(() => { _pdPrices = []; _pdBlocked = null; _renderPriceDetail(); });
+  }).catch(() => { _pdPrices = []; _pdBlocked = 'request-failed'; _renderPriceDetail(); });
 }
 
 function _syncPdLocationUI() {
@@ -7521,7 +7521,7 @@ window.openPriceDetailModal = async function(barcode, name, qty) {
     const result = await _pdFetchPrices(barcode).catch(() => null);
     _pdPrices    = result?.prices || [];
     _pdFromCache = result?.fromCache || false;
-    _pdBlocked   = result?.blocked || null;
+    _pdBlocked   = result ? (result.blocked || null) : 'request-failed';
     _renderPriceDetail();
   }
 
@@ -7617,6 +7617,23 @@ function _renderPriceDetail() {
       : `<button class="pd-manual-btn" onclick="_pdUseCurrentLocation()">📍 ${failed ? 'נסה שוב' : 'השתמש במיקום הנוכחי'}</button>`;
     body.innerHTML = updateByBanner + offlineBanner + status + gpsBtn + `
       <button class="pd-manual-btn" onclick="openManualAddressModal()">📌 ${failed ? 'הזן כתובת במקום' : 'הזן כתובת'}</button>`;
+    return;
+  }
+
+  // Radius/city request returned nothing: only the selected area is empty — official
+  // prices may exist elsewhere, so never claim "no official prices" (FS-SEARCH-PHONE-001).
+  if (emptyKind === 'no-prices-in-scope') {
+    const scopeMsg = _pdMode === 'city'
+      ? 'אין מחירים בערים שנבחרו'
+      : `אין מחירים בטווח של ${pdEffR(_radiusExplicitlySet, _nearbyRadius)} ק״מ`;
+    body.innerHTML = updateByBanner + offlineBanner + `
+      <div class="pd-empty pd-empty-scope">
+        <div class="pe-icon">📍</div>
+        <div style="font-size:14px;font-weight:700;margin-bottom:6px">${scopeMsg}</div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:14px">אפשר להציג מחירים מכל הארץ או להוסיף מחיר ידנית</div>
+      </div>
+      <button class="pd-manual-btn" onclick="_pdSetMode('all')">🌍 הצג מחירים בכל הארץ</button>
+      <button class="pd-manual-btn" onclick="openMp2(${_jsAttr(_pdBarcode)},${_jsAttr(_pdName)},false,'',0)">📝 הוסף מחיר ידנית</button>`;
     return;
   }
 
