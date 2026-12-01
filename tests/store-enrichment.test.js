@@ -7,6 +7,8 @@
 // No production logic is copied or re-implemented here.
 
 import handler, { _resetStoreCache } from '../api/prices.js';
+// PROD-AUTH-002: protected layers (userId / groupId) now require a verified caller; see tests/_verified-caller.mjs.
+import { useVerifiedCaller, isMembershipUrl, TEST_GROUP } from './_verified-caller.mjs';
 
 // ── Test harness ─────────────────────────────────────────────────────────────
 let pass = 0, fail = 0;
@@ -30,8 +32,8 @@ function expectType(name, got, type) {
 }
 
 // ── Minimal req/res mocks ────────────────────────────────────────────────────
-function makeReq(query = {}) {
-  return { method: 'GET', query, headers: {} };
+function makeReq(query = {}, headers = {}) {
+  return { method: 'GET', query, headers };
 }
 function makeRes() {
   const res = { _status: 200, _body: null };
@@ -43,8 +45,8 @@ function makeRes() {
 }
 
 // Call the real handler and return the response body.
-async function callHandler(query) {
-  const req = makeReq(query);
+async function callHandler(query, headers = {}) {
+  const req = makeReq(query, headers);
   const res = makeRes();
   await handler(req, res);
   return res._body;
@@ -404,7 +406,7 @@ console.log('\n── H. Override regression (real handler) ──');
   };
 
   const body = await withMock(customFetch, () =>
-    callHandler({ barcode: '7290010935007', userId: 'test-user-1' })
+    callHandler({ barcode: '7290010935007', userId: 'test-user-1' }, useVerifiedCaller({ uid: 'test-user-1' }))
   );
   const row = body?.prices?.[0];
   expect('raw price unchanged (4.8)',          row?.price,         4.8);
@@ -623,6 +625,7 @@ console.log('\n── M. Manual unresolved numeric city is suppressed ──');
     if (url.includes('/proxyCache/'))
       return { ok: true, json: async () => null };
 
+    if (isMembershipUrl(url)) return { ok: true, json: async () => ({ name: 'Test member' }) };
     if (url.includes('/manualPrices/')) {
       return {
         ok: true,
@@ -646,8 +649,8 @@ console.log('\n── M. Manual unresolved numeric city is suppressed ──');
   const body = await withMock(customFetch, () =>
     callHandler({
       barcode: '7290010935007',
-      groupId: 'test-group',
-    })
+      groupId: TEST_GROUP,
+    }, useVerifiedCaller())
   );
 
   expect('manual source returned', body?.source, 'manual');

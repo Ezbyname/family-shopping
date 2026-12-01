@@ -8,10 +8,7 @@
     "syncSummary": { ".read": true,  ".write": false },
     "proxyCache":  { ".read": true,  ".write": false },
 
-    // ── Analytics — auth-gated + field-length validation ─────────────────────
-    // Prevents unauthenticated writes and limits field sizes to resist abuse.
-    // The app signs in anonymously at startup (onAuthStateChanged in index.html),
-    // so auth !== null is always satisfied for real users.
+    // ── Analytics ─────────────────────────────────────────────────────────────
     "analytics": {
       "events": {
         "$date": {
@@ -32,19 +29,15 @@
       }
     },
 
-    // ── Price reports (crowdsourced warning signal) ───────────────────────────
-    "priceReports": {
-      ".read": true,
-      "$barcode": {
-        "$chainKey": {
-          "$reportId": {
-            ".write": "auth !== null"
-          }
-        }
-      }
-    },
+    // ── Price reports ─────────────────────────────────────────────────────────
+    "priceReports": { ".read": false, ".write": false },
 
-    // ── User price overrides (personal, per-user) ────────────────────────────
+    // ── Sanitized public price reports (D5) ── PROVISIONAL 3.2.8, RG-03 open ──
+    // priceReportsPublic/v1/{barcode}/{chainKey}/{reportId} -> { reportedPrice, reportedAt }
+    // Public read of the sanitized node only. NO client write anywhere (submission dormant).
+    "priceReportsPublic": { ".write": false, "v1": { ".read": true } },
+
+    // ── User price overrides ──────────────────────────────────────────────────
     "userPriceOverrides": {
       "$userId": {
         ".read":  "auth !== null && auth.uid === $userId",
@@ -52,15 +45,58 @@
       }
     },
 
-    // ── Group data ───────────────────────────────────────────────────────────
+    // ── Group data ────────────────────────────────────────────────────────────
     "groups": {
       "$groupId": {
-        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
-        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+        // RG-03 (3.2.8): there is NO group-level .write. Every write is granted per child,
+        // so no ancestor grant can bypass the membership rules below.
+        ".read": "auth !== null && root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        // Group info: members only (no public read). Created only atomically with the
+        // creator's own member record, and only when the group does not exist at all.
+        "info": {
+          ".write": "auth !== null && (root.child('groups').child($groupId).child('members').hasChild(auth.uid) || (!data.parent().exists() && newData.parent().child('members').child(auth.uid).exists()))"
+        },
+        "members": {
+          "$uid": {
+            // Own record only: (a) existing member (update / leave); (b) brand-new group created
+            // atomically with its info; (c) valid unused unexpired invite for THIS group, issuer
+            // still a member, consumed (usedBy = auth.uid) in the same atomic update.
+            ".write": "auth !== null && $uid === auth.uid && (data.exists() || (!root.child('groups').child($groupId).exists() && newData.parent().parent().child('info').exists()) || (newData.child('invite').isString() && root.child('groupInvites').child(newData.child('invite').val()).child('g').val() === $groupId && root.child('groupInvites').child(newData.child('invite').val()).child('exp').val() > now && !root.child('groupInvites').child(newData.child('invite').val()).child('usedBy').exists() && root.child('groups').child($groupId).child('members').hasChild(root.child('groupInvites').child(newData.child('invite').val()).child('by').val()) && newData.parent().parent().parent().parent().child('groupInvites').child(newData.child('invite').val()).child('usedBy').val() === auth.uid))",
+            "id":     { ".validate": "newData.val() === $uid" },
+            "userId": { ".validate": "newData.val() === $uid" },
+            "role":   { ".validate": "newData.val() === 'member' || newData.val() === data.val()" },
+            "invite": { ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())" }
+          }
+        },
+        // Shopping-list items and every other group child: members only.
+        "$other": {
+          ".write": "auth !== null && root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+        }
       }
     },
 
-    // ── Manual family prices ─────────────────────────────────────────────────
+    // ── Group invitations ── RG-03 (3.2.8): single-use, expiring (<= 7 days), revocable ──
+    // groupInvites/{token}: token = 128-bit CSPRNG value, base64url (22 chars). No listing:
+    // only an exact token can be read. Only a current member of g may issue; any member of g
+    // may revoke (delete). Consumed only together with the joiner's own member record.
+    "groupInvites": {
+      "$token": {
+        ".read": "auth !== null",
+        ".write": "auth !== null && ((!data.exists() && newData.child('by').val() === auth.uid && root.child('groups').child(newData.child('g').val()).child('members').hasChild(auth.uid)) || (data.exists() && !newData.exists() && root.child('groups').child(data.child('g').val()).child('members').hasChild(auth.uid)))",
+        ".validate": "$token.matches(/^[A-Za-z0-9_-]{22}$/) && newData.hasChildren(['g', 'n', 'by', 'exp'])",
+        "g":   { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{6}$/)" },
+        "n":   { ".validate": "newData.isString() && newData.val().length <= 40" },
+        "by":  { ".validate": "newData.isString()" },
+        "exp": { ".validate": "newData.isNumber() && (data.exists() || (newData.val() > now && newData.val() <= now + 604800000))" },
+        "usedBy": {
+          ".write": "auth !== null && !data.exists() && newData.val() === auth.uid && data.parent().child('exp').val() > now && !root.child('groups').child(data.parent().child('g').val()).child('members').hasChild(auth.uid) && newData.parent().parent().parent().child('groups').child(data.parent().child('g').val()).child('members').child(auth.uid).child('invite').val() === $token",
+          ".validate": "newData.isString() && data.parent().exists()"
+        },
+        "$other": { ".validate": false }
+      }
+    },
+
+    // ── Manual family prices ──────────────────────────────────────────────────
     "manualPrices": {
       "$groupId": {
         ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
@@ -68,7 +104,31 @@
       }
     },
 
-    // ── Deny everything else ─────────────────────────────────────────────────
+    // ── User profiles ─────────────────────────────────────────────────────────
+    "users": {
+      "$uid": {
+        ".read":  "auth !== null && auth.uid === $uid",
+        ".write": "auth !== null && auth.uid === $uid"
+      }
+    },
+
+    // ── Notifications ─────────────────────────────────────────────────────────
+    "notifications": {
+      "$groupId": {
+        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+      }
+    },
+
+    // ── Favorites ─────────────────────────────────────────────────────────────
+    "favorites": {
+      "$groupId": {
+        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+      }
+    },
+
+    // ── Deny everything else ──────────────────────────────────────────────────
     "$other": { ".read": false, ".write": false }
   }
 }

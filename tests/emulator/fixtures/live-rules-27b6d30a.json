@@ -1,0 +1,97 @@
+{
+  "rules": {
+    // ── Public price data (read-only; written only by service account) ────────
+    "prices":      { ".read": true,  ".write": false },
+    "stores":      { ".read": true,  ".write": false },
+    "storeCoords": { ".read": true,  ".write": false },
+    "syncStatus":  { ".read": true,  ".write": false },
+    "syncSummary": { ".read": true,  ".write": false },
+    "proxyCache":  { ".read": true,  ".write": false },
+
+    // ── Analytics ─────────────────────────────────────────────────────────────
+    "analytics": {
+      "events": {
+        "$date": {
+          ".read":  false,
+          ".write": "auth !== null",
+          "$entry": {
+            ".validate": "newData.hasChildren(['event', 'ts', 'group', 'platform'])
+              && newData.child('event').isString()
+              && newData.child('event').val().length <= 40
+              && newData.child('ts').isNumber()
+              && newData.child('ts').val() > 0
+              && newData.child('group').isString()
+              && newData.child('group').val().length <= 6
+              && newData.child('platform').isString()
+              && newData.child('platform').val().length <= 10"
+          }
+        }
+      }
+    },
+
+    // ── Price reports ─────────────────────────────────────────────────────────
+    "priceReports": { ".read": false, ".write": false },
+
+    // ── User price overrides ──────────────────────────────────────────────────
+    "userPriceOverrides": {
+      "$userId": {
+        ".read":  "auth !== null && auth.uid === $userId",
+        ".write": "auth !== null && auth.uid === $userId"
+      }
+    },
+
+    // ── Group data ────────────────────────────────────────────────────────────
+    "groups": {
+      "$groupId": {
+        // Anyone can read group info to verify a code before joining
+        "info": {
+          ".read": true
+        },
+        // Any authenticated user can write their own member document (join)
+        "members": {
+          "$uid": {
+            ".write": "auth !== null && $uid === auth.uid"
+          }
+        },
+        ".read": "auth !== null && root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "auth !== null && (root.child('groups').child($groupId).child('members').hasChild(auth.uid) ||
+    !root.child('groups').child($groupId).child('members').exists())"
+      }
+    },
+
+    // ── Manual family prices ──────────────────────────────────────────────────
+    "manualPrices": {
+      "$groupId": {
+        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+      }
+    },
+
+    // ── User profiles ─────────────────────────────────────────────────────────
+    "users": {
+      "$uid": {
+        ".read":  "auth !== null && auth.uid === $uid",
+        ".write": "auth !== null && auth.uid === $uid"
+      }
+    },
+
+    // ── Notifications ─────────────────────────────────────────────────────────
+    "notifications": {
+      "$groupId": {
+        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+      }
+    },
+
+    // ── Favorites ─────────────────────────────────────────────────────────────
+    "favorites": {
+      "$groupId": {
+        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+      }
+    },
+
+    // ── Deny everything else ──────────────────────────────────────────────────
+    "$other": { ".read": false, ".write": false }
+  }
+}

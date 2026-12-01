@@ -8,6 +8,8 @@
 // (same pattern as ui-fixes / nearby-distance) plus the real pd-location module.
 import { readFileSync } from 'fs';
 import * as pd from '../js/pd-location.js';
+// PROD-AUTH-002: _pdFetchPrices now depends on js/api-auth.js + the Firebase auth session.
+globalThis.__apiAuth = await import('../js/api-auth.js');
 
 let pass = 0, fail = 0;
 async function test(name, fn) {
@@ -40,7 +42,15 @@ function loadFetch({ mode = 'radius', location = HAIFA, cities = ['חיפה'], r
     '_pdCacheGet', '_pdCacheSet', 'navigator', 'fetch', 'pdBuildRequestUrl', 'pdExtractRows', 'pdRowEligible',
     'pdShouldUseFallback', 'pdNameFallbackUrl', '_pdMode', '_selectedLocation', '_selectedCities',
     '_radiusExplicitlySet', '_nearbyRadius', 'myId', 'groupId', '_pdName',
-    `${extractFn('_pdFetchPrices')}\nreturn _pdFetchPrices;`
+    // PROD-AUTH-002: _pdFetchPrices now depends on js/api-auth.js + the auth session (signed out here, myId = null).
+    `const { fetchWithProtectedScope, stripProtectedParams, hasProtectedParams, sessionUid,
+        protectedCacheScope, protectedAccessDenied, membershipState, membershipVerified,
+        noteMembershipVerified, noteMembershipUnverified, manualStatusVerifiesMembership } = globalThis.__apiAuth;
+const auth = { currentUser: null };
+// PROD-AUTH-002 (BC-23): identity-scoped pd cache; real _pcScope, purge not exercised here.
+${extractFn('_pcScope')}
+const _priceCachesPurge = () => {}, _membershipRevoked = () => {};   // BC-23D handlers not exercised here
+${extractFn('_pdFetchPrices')}\nreturn _pdFetchPrices;`
   );
   const fn = factory(() => null, () => {}, { onLine: online },
     async (u, o) => { calls.push(u); return fetchImpl(u, o); },
@@ -56,7 +66,8 @@ function render({ prices = [], blocked = null, mode = 'radius', online = true })
     'document', 'navigator', '_pdLastUpdateBy', '_pdFromCache', '_pcGet', 'PRICE_CACHE_TTL', '_pdBarcode',
     '_pdName', '_pdPrices', '_pdBlocked', '_pdMode', '_pdGpsState', 'pdEmptyStateKind', 'esc', '_jsAttr',
     'pdEffR', '_radiusExplicitlySet', '_nearbyRadius',
-    `${extractFn('_renderPriceDetail')}\nreturn _renderPriceDetail;`
+    // PROD-AUTH-002: _renderPriceDetail reads _pdProtectedIncomplete (false here).
+    `let _pdProtectedIncomplete = false;\n${extractFn('_renderPriceDetail')}\nreturn _renderPriceDetail;`
   );
   factory({ getElementById: () => body }, { onLine: online }, null, false, () => null, 0, '7290004131074',
     'חלב', prices, blocked, mode, 'idle', pd.pdEmptyStateKind, s => s, s => JSON.stringify(s),

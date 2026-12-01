@@ -1,4 +1,6 @@
 import handler, { _resetStoreCache } from '../api/prices.js';
+// PROD-AUTH-002: protected layers (userId / groupId) now require a verified caller; see tests/_verified-caller.mjs.
+import { useVerifiedCaller, isMembershipUrl, TEST_GROUP } from './_verified-caller.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -28,8 +30,8 @@ function expectTruthy(name, value) {
   }
 }
 
-function makeReq(query) {
-  return { method: 'GET', query, headers: {} };
+function makeReq(query, headers = {}) {
+  return { method: 'GET', query, headers };
 }
 
 function makeRes() {
@@ -41,8 +43,8 @@ function makeRes() {
   return res;
 }
 
-async function callHandler(query) {
-  const req = makeReq(query);
+async function callHandler(query, headers = {}) {
+  const req = makeReq(query, headers);
   const res = makeRes();
   await handler(req, res);
   return { status: res._status, body: res._body };
@@ -117,6 +119,7 @@ globalThis.fetch = async url => {
     return { ok: true, json: async () => null };
   }
 
+  if (isMembershipUrl(u)) return { ok: true, json: async () => ({ name: 'Test member' }) };
   if (u.includes('/manualPrices/')) {
     return {
       ok: true,
@@ -147,13 +150,14 @@ console.log('\n── /api/prices manual price strict-radius contract ──');
 try {
   _resetStoreCache();
 
+  const authHeaders = useVerifiedCaller();
   const { status, body } = await callHandler({
     barcode: BARCODE,
-    groupId: 'test-group',
+    groupId: TEST_GROUP,
     lat: '32.0',
     lng: '34.8',
     radiusKm: '5',
-  });
+  }, authHeaders);
 
   expect('HTTP status', status, 200);
 

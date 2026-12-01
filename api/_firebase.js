@@ -6,8 +6,48 @@
 let _db = null;
 let _lastError = null;
 
+// ── RG-07 (3.2.8): server Firebase environment guard — FAIL CLOSED ───────────
+// Every Firebase access path (getDB, getDbUrl, admin token, ID-token verifier)
+// goes through firebaseEnvCheck(). On a deployed function (VERCEL_ENV set) the
+// configuration must be internally consistent AND match the deployment:
+//   production                      → Production project only
+//   preview of branch rg07-isolated → isolated test project only
+// A mismatch (missing / mixed project / wrong DB endpoint / wrong credential
+// project) disables Firebase for the request: no read, no token exchange.
+// Outside Vercel (local tests) only presence is required, as before.
+export const PROD_FIREBASE_PROJECT  = 'family-shopping-list-7ad33';
+export const ISOLATED_TEST_PROJECT  = 'fs-rg04-a-a4e862';
+export const ISOLATED_PREVIEW_BRANCH = 'rg07-isolated';
+
+export function firebaseEnvCheck(env = process.env) {
+  const projectId = env.FIREBASE_PROJECT_ID, url = env.FIREBASE_DATABASE_URL;
+  if (!env.VERCEL_ENV) return url ? { ok: true, projectId: projectId || null, enforced: false } : { ok: false, reason: 'missing' };
+  if (!projectId || !url) return { ok: false, reason: 'missing' };
+  if (!/^[a-z0-9-]{6,30}$/.test(projectId)) return { ok: false, reason: 'bad_project_id' };
+  let u; try { u = new URL(url); } catch (_) { return { ok: false, reason: 'bad_db_url' }; }
+  const host = u.host.toLowerCase();
+  const dbHosts = [`${projectId}-default-rtdb.europe-west1.firebasedatabase.app`, `${projectId}-default-rtdb.firebaseio.com`, `${projectId}.firebaseio.com`];
+  if (u.protocol !== 'https:' || !dbHosts.includes(host) || (u.pathname !== '/' && u.pathname !== '') || u.search || u.hash)
+    return { ok: false, reason: 'db_project_mismatch' };
+  const email = env.FIREBASE_CLIENT_EMAIL;
+  if (email && !String(email).toLowerCase().endsWith(`@${projectId}.iam.gserviceaccount.com`)) return { ok: false, reason: 'credential_project_mismatch' };
+  if (env.VERCEL_ENV === 'production' && projectId !== PROD_FIREBASE_PROJECT) return { ok: false, reason: 'production_requires_production_project' };
+  if (env.VERCEL_ENV !== 'production' && env.VERCEL_GIT_COMMIT_REF === ISOLATED_PREVIEW_BRANCH && projectId !== ISOLATED_TEST_PROJECT)
+    return { ok: false, reason: 'isolated_preview_requires_test_project' };
+  if (env.VERCEL_ENV === 'production' && projectId === ISOLATED_TEST_PROJECT) return { ok: false, reason: 'production_requires_production_project' };
+  return { ok: true, projectId, enforced: true };
+}
+let _envWarned = false;
+function _envOk() {
+  const c = firebaseEnvCheck();
+  if (!c.ok && !_envWarned) { _envWarned = true; console.error('[firebase] environment guard: Firebase disabled —', c.reason); }
+  if (!c.ok) _lastError = `Firebase environment rejected: ${c.reason}`;
+  return c.ok;
+}
+
 export async function getDB() {
   if (_db) return _db;
+  if (!_envOk()) return null;
   const projectId   = process.env.FIREBASE_PROJECT_ID;
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
   const privateKey  = process.env.FIREBASE_PRIVATE_KEY;
@@ -26,7 +66,9 @@ export async function getDB() {
   try {
     const { initializeApp, cert, getApps } = await import('firebase-admin/app');
     const { getDatabase }                  = await import('firebase-admin/database');
-    if (!getApps().length) {
+    // PROD-AUTH-002: check for the DEFAULT app specifically. A named app (the
+    // ID-token verifier in _auth.js) must not suppress default-app init.
+    if (!getApps().some(a => a.name === '[DEFAULT]')) {
       initializeApp({
         credential:  cert({ projectId, clientEmail, privateKey: privateKey.replace(/\\n/g, '\n') }),
         databaseURL: url,
@@ -49,10 +91,12 @@ let _adminTokenExp = 0;
 let _tokenPromise  = null;
 
 export function getDbUrl() {
+  if (!_envOk()) return null;
   return process.env.FIREBASE_DATABASE_URL || null;
 }
 
 async function _generateAdminToken() {
+  if (!_envOk()) return null;
   const email = process.env.FIREBASE_CLIENT_EMAIL || '';
   const key   = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
   if (!email || !key) return null;
@@ -84,18 +128,69 @@ async function _generateAdminToken() {
   }
 }
 
+// PROD-AUTH-002: a failed exchange is remembered for ADMIN_TOKEN_FAILURE_BACKOFF_MS
+// so a broken credential cannot cause an OAuth request on every Firebase read
+// (previously every restGet() re-attempted the exchange).
+export const ADMIN_TOKEN_FAILURE_BACKOFF_MS = 60_000;
+let _adminTokenFailedUntil = 0;
+
 export async function getAdminToken() {
   const now = Date.now();
   if (_adminToken && _adminTokenExp > now) return _adminToken;
+  if (!_adminToken && _adminTokenFailedUntil > now) return null;
   if (!_tokenPromise) {
     _tokenPromise = _generateAdminToken().then(t => {
       _adminToken    = t;
       _adminTokenExp = Date.now() + 50 * 60_000;
+      _adminTokenFailedUntil = t ? 0 : Date.now() + ADMIN_TOKEN_FAILURE_BACKOFF_MS;
       _tokenPromise  = null;
       return t;
-    }).catch(() => { _tokenPromise = null; return null; });
+    }).catch(() => {
+      _adminTokenFailedUntil = Date.now() + ADMIN_TOKEN_FAILURE_BACKOFF_MS;
+      _tokenPromise = null;
+      return null;
+    });
   }
   return _tokenPromise;
+}
+
+/** Test-only: clear the admin-token cache and failure backoff. */
+export function __resetAdminTokenForTests() {
+  _adminToken = null; _adminTokenExp = 0; _tokenPromise = null; _adminTokenFailedUntil = 0;
+}
+
+// ── Privileged (protected-path) REST read ────────────────────────────────────
+// PROD-AUTH-002. Used ONLY for rule-protected paths (userPriceOverrides,
+// manualPrices, groups/*/members) AFTER the caller has been authorized.
+//   - every path segment is validated and URI-encoded (no traversal / injection);
+//   - NEVER falls back to an unauthenticated request: without a service-account
+//     token it throws PRIVILEGED_AUTH_UNAVAILABLE so callers fail closed.
+const SAFE_SEGMENT_RE = /^[^.#$[\]/\\\u0000-\u001f\u007f]{1,768}$/;
+
+export function isSafePathSegment(seg) {
+  return typeof seg === 'string' && SAFE_SEGMENT_RE.test(seg);
+}
+
+export class PrivilegedReadError extends Error {
+  constructor(code, status) { super(code); this.code = code; this.status = status ?? null; }
+}
+
+export async function restGetPrivileged(dbUrl, segments, timeoutMs = 5_000) {
+  if (!dbUrl || !Array.isArray(segments) || !segments.length || !segments.every(isSafePathSegment)) {
+    throw new PrivilegedReadError('INVALID_PATH');
+  }
+  const token = await getAdminToken();
+  if (!token) throw new PrivilegedReadError('PRIVILEGED_AUTH_UNAVAILABLE');
+  const path = segments.map(encodeURIComponent).join('/');
+  const url  = `${dbUrl.replace(/\/$/, '')}/${path}.json?access_token=${encodeURIComponent(token)}`;
+  let r;
+  try {
+    r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (_) {
+    throw new PrivilegedReadError('PRIVILEGED_READ_FAILED');
+  }
+  if (!r.ok) throw new PrivilegedReadError('PRIVILEGED_READ_FAILED', r.status);
+  return await r.json();
 }
 
 /** Fetch a Firebase RTDB node via REST (bypasses Admin SDK WebSocket hang). */

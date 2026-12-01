@@ -9,12 +9,63 @@
 // v2.3.0: merged — REST bypass (v2.1) + all hardening features (v2.2)
 
 import {
-  restGet, getDbUrl, getAdminToken,
+  restGet, restGetPrivileged, getDbUrl, getAdminToken,
   haversine, setCors, isValidBarcode, logError,
 } from './_firebase.js';
+import { authorizeProtectedScopes, applyProtectedCachePolicy } from './_auth.js';
 
 // ── Travel cost model ────────────────────────────────────────────────────────
 const COST_PER_KM = parseFloat(process.env.COST_PER_KM_ILS || '1.50');
+
+const round2 = n => Math.round(n * 100) / 100;
+
+/**
+ * BASKET-01 (3.2.8): the savings summary compares EQUIVALENT COMPLETE baskets only.
+ * `full` = complete baskets sorted cheapest-first; `sorted` = full + partial (display order).
+ * Partial baskets never influence cheapest/priciest/maxSavings. With fewer than two complete
+ * baskets there is no comparison, so no savings claim (maxSavings/maxSavingsPct = null).
+ * Savings are never negative (full is sorted ascending). Ranking/totals are not touched here.
+ */
+export function buildBasketSummary({ full, sorted, costPerKm = COST_PER_KM }) {
+  if (!Array.isArray(sorted) || sorted.length < 1) return null;
+  const fullList = Array.isArray(full) ? full : [];
+  const cheapest = fullList[0] || null;
+  const priciest = fullList.length ? fullList[fullList.length - 1] : null;
+  const comparable = fullList.length >= 2;
+  const maxSavings = comparable ? Math.max(0, round2(priciest.total - cheapest.total)) : null;
+  const maxSavingsPct = comparable && priciest.total > 0 ? Math.round((maxSavings / priciest.total) * 100) : null;
+
+  const withDist = sorted.filter(r => r.distanceKm !== null);
+  const closest  = withDist.length
+    ? withDist.reduce((a, b) => a.distanceKm < b.distanceKm ? a : b) : null;
+
+  const bestFull = cheapest;
+
+  // Net savings: gross price saving − extra round-trip cost vs closest (unchanged)
+  let netSavingsVsClosest = null;
+  if (bestFull && closest && bestFull !== closest && closest.travelCostILS !== undefined) {
+    const grossSaving = closest.total - bestFull.total;
+    const extraTravel = Math.max(0, (bestFull.travelCostILS ?? 0) - (closest.travelCostILS ?? 0));
+    netSavingsVsClosest = round2(grossSaving - extraTravel);
+  }
+
+  return {
+    cheapestTotal:       cheapest?.total     ?? null,
+    priciestTotal:       priciest?.total     ?? null,
+    maxSavings,
+    maxSavingsPct,
+    cheapestChain:       cheapest?.chainName ?? null,
+    priciestChain:       priciest?.chainName ?? null,
+    comparableFullBaskets: fullList.length,
+    bestFullChain:       bestFull?.chainName ?? null,
+    bestFullTotal:       bestFull?.total     ?? null,
+    closestChain:        closest?.chainName  ?? null,
+    closestKm:           closest?.distanceKm ?? null,
+    netSavingsVsClosest,
+    costPerKm,
+    storesFound:         sorted.length,
+  };
+}
 
 // ── Timeout budgets ──────────────────────────────────────────────────────────
 const READ_TIMEOUT_MS   = 5_000;
@@ -32,9 +83,14 @@ export default async function handler(req, res) {
 
   let body;
   try { body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body; }
-  catch (_) { return res.status(400).json({ error: 'Invalid JSON' }); }
+  catch (_) {
+    applyProtectedCachePolicy(req, res, {});
+    return res.status(400).json({ error: 'Invalid JSON' });
+  }
 
   const { items, lat, lng, radiusKm, groupId, includeApproximate } = body || {};
+  // PROD-AUTH-002 (BC-23E): personalized requests are never HTTP/CDN-cacheable.
+  applyProtectedCachePolicy(req, res, { groupId });
   if (!Array.isArray(items) || !items.length)
     return res.status(400).json({ error: 'items array required' });
 
@@ -60,6 +116,14 @@ export default async function handler(req, res) {
   const dbUrl = getDbUrl();
   if (!dbUrl) return res.status(503).json({ error: 'Database unavailable (missing FIREBASE_DATABASE_URL)' });
 
+  // PROD-AUTH-002 (D3): a groupId requests the protected family manual-price
+  // layer. Authenticate + verify membership BEFORE any price read; reject
+  // unauthorized requests outright. Without groupId the comparison is public.
+  const access = await authorizeProtectedScopes(req, dbUrl, { groupId });
+  if (access.reject) return res.status(access.reject.status).json(access.reject.body);
+  const manualGroupId = access.scope.manualGroupId;   // non-null only for a verified member
+  let manualStatus = access.status.manual;            // 'not_requested' | 'authorized' | 'unavailable'
+
   // Pre-warm admin token so parallel reads don't all race to generate it
   await getAdminToken().catch(() => {});
 
@@ -70,10 +134,11 @@ export default async function handler(req, res) {
     const results = await Promise.allSettled([
       restGet(dbUrl, `prices/${barcode}`,       READ_TIMEOUT_MS),
       restGet(dbUrl, `proxyCache/${barcode}`,    READ_TIMEOUT_MS),
-      groupId
-        ? restGet(dbUrl, `manualPrices/${groupId}/${barcode}`, READ_TIMEOUT_MS)
+      manualGroupId
+        ? restGetPrivileged(dbUrl, ['manualPrices', manualGroupId, barcode], READ_TIMEOUT_MS)
         : Promise.resolve(null),
     ]);
+    if (manualGroupId && results[2].status === 'rejected') manualStatus = 'unavailable';
 
     priceMap[barcode] = {};
     const now = Date.now();
@@ -147,7 +212,8 @@ export default async function handler(req, res) {
   await Promise.allSettled(
     candidateKeys.map(async key => {
       try {
-        const data = await restGet(dbUrl, `stores/${key}`, STORE_TIMEOUT_MS);
+        // Manual-row keys derive from stored chainName text: encode the segment.
+        const data = await restGet(dbUrl, `stores/${encodeURIComponent(key)}`, STORE_TIMEOUT_MS);
         if (data && typeof data === 'object') storeIndex[key] = data;
       } catch (_) {}
     })
@@ -239,44 +305,7 @@ export default async function handler(req, res) {
   }
 
   // ── 8. Summary object ─────────────────────────────────────────────────────
-  let summary = null;
-  if (sorted.length >= 1) {
-    const cheapest = sorted[0];
-    const priciest = sorted[sorted.length - 1];
-    const maxSavings    = Math.round((priciest.total - cheapest.total) * 100) / 100;
-    const maxSavingsPct = priciest.total > 0
-      ? Math.round((maxSavings / priciest.total) * 100) : 0;
-
-    const withDist = sorted.filter(r => r.distanceKm !== null);
-    const closest  = withDist.length
-      ? withDist.reduce((a, b) => a.distanceKm < b.distanceKm ? a : b) : null;
-
-    const bestFull = full[0] || null;
-
-    // Net savings: gross price saving − extra round-trip cost vs closest
-    let netSavingsVsClosest = null;
-    if (bestFull && closest && bestFull !== closest && closest.travelCostILS !== undefined) {
-      const grossSaving = closest.total - bestFull.total;
-      const extraTravel = Math.max(0, (bestFull.travelCostILS ?? 0) - (closest.travelCostILS ?? 0));
-      netSavingsVsClosest = Math.round((grossSaving - extraTravel) * 100) / 100;
-    }
-
-    summary = {
-      cheapestTotal:       cheapest.total,
-      priciestTotal:       priciest.total,
-      maxSavings,
-      maxSavingsPct,
-      cheapestChain:       cheapest.chainName,
-      priciestChain:       priciest.chainName,
-      bestFullChain:       bestFull?.chainName ?? null,
-      bestFullTotal:       bestFull?.total     ?? null,
-      closestChain:        closest?.chainName  ?? null,
-      closestKm:           closest?.distanceKm ?? null,
-      netSavingsVsClosest,
-      costPerKm:           COST_PER_KM,
-      storesFound:         sorted.length,
-    };
-  }
+  const summary = buildBasketSummary({ full, sorted, costPerKm: COST_PER_KM });
 
   return res.status(200).json({
     version:        '2.3.0',
@@ -286,5 +315,10 @@ export default async function handler(req, res) {
     summary,
     results:        sorted,
     note: 'Items marked isFallback:true use proxy/manual prices — official XML sync pending',
+    ...(manualStatus !== 'not_requested' ? {
+      protectedStatus:   { manual: manualStatus === 'authorized' ? 'ok' : manualStatus },
+      // 'public_only' = legacy request without Authorization header (public data only).
+      protectedComplete: manualStatus !== 'unavailable' && manualStatus !== 'public_only',
+    } : {}),
   });
 }

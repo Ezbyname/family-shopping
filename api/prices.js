@@ -6,13 +6,16 @@
 //   B. prices/{barcode}/{chainId_storeId}            — official XML (primary)
 //   C. proxyCache/{barcode}/{chainKey}               — proxy TTL 1h, only if no official
 //   D. manualPrices/{groupId}/{barcode}/{entryId}    — family scoped, only if no official/proxy
-//   E. priceReports — warning signal only, never shown as real price
+//   E. priceReportsPublic/v1 — warning signal only, never shown as real price (D5: sanitized node;
+//      the legacy priceReports/ node with reporter identity is never read)
 //
 // v6.2.0: ALL Firebase reads via fetch() REST API — eliminates Admin SDK WebSocket hang
 // v6.3.0: storeCoords index support — lightweight {lat,lng,city} read instead of full stores node
 
-import { restGet, getDbUrl, getAdminToken, haversine, setCors, isValidBarcode, isValidPrice } from './_firebase.js';
+import { restGet, restGetPrivileged, getDbUrl, getAdminToken, haversine, setCors, isValidBarcode } from './_firebase.js';
+import { authorizeProtectedScopes, applyProtectedCachePolicy } from './_auth.js';
 import { translateIngredient } from './_normalize-he.js';
+import { REPORTS_PUBLIC_ROOT, isReportBarcode, sanitizePublicReports, buildCommunityWarnings } from './_price-reports.js';
 import { resolveLocality } from './_localityResolver.js';
 import { searchOpenFoodFacts } from './_openfoodfacts.js';
 import { buildSearchLkgKey } from './_search-lkg.js';
@@ -304,6 +307,8 @@ export default async function handler(req, res) {
     barcode, q, lat, lng, radiusKm, groupId, userId,
     includeApproximate, debug, debugScore,
   } = req.query || {};
+  // PROD-AUTH-002 (BC-23E): personalized requests are never HTTP/CDN-cacheable.
+  applyProtectedCachePolicy(req, res, { userId, groupId });
   const isDebug      = debug === '1' || debug === 'true';
   const isDebugScore = debugScore === '1' || debugScore === 'true';
   const wantApproximate =
@@ -332,6 +337,10 @@ export default async function handler(req, res) {
       });
     }
 
+    // PROD-AUTH-002: authorize protected scopes (userId / groupId) BEFORE any read.
+    const access = await authorizeProtectedScopes(req, dbUrl, { userId, groupId });
+    if (access.reject) return res.status(access.reject.status).json({ ...access.reject.body, barcode: clean });
+
     // Pre-warm admin token (measures cold-start OAuth2 fetch; ~0 ms on warm)
     const tInit = Date.now();
     await getAdminToken().catch(() => {});
@@ -341,7 +350,7 @@ export default async function handler(req, res) {
     try {
       const result = await withTimeout(
         buildLayeredPrices(
-          dbUrl, clean, userId, groupId,
+          dbUrl, clean, access,
           hasLoc, userLat, userLng, radius,
           wantApproximate, timings
         ),
@@ -350,7 +359,9 @@ export default async function handler(req, res) {
       );
       timings.totalMs = Date.now() - t0;
 
-      const response = { version: '6.3.0', barcode: clean, ...result };
+      const { protectedStatus, ...publicResult } = result;
+      const response = { version: '6.3.0', barcode: clean, ...publicResult,
+        ...protectedStatusFields(access, [protectedStatus]) };
       if (isDebug) response.timings = timings;
       return res.status(200).json(response);
 
@@ -371,7 +382,8 @@ export default async function handler(req, res) {
         barcode: clean, prices: [], source: 'firebase_cache',
         isStale: true, lastUpdated: null,
         warning: 'Price data temporarily unavailable — please try again',
-        error: e.message,
+        error: 'price_lookup_failed',
+        ...protectedStatusFields(access, [null]),
         ...(isDebug ? { timings } : {}),
       });
     }
@@ -392,6 +404,10 @@ export default async function handler(req, res) {
   console.log(`[prices v6.3] search: "${query}" → "${en}" translated=${translated}`);
 
   const dbUrl = getDbUrl();
+
+  // PROD-AUTH-002: same protected-scope authorization as barcode mode, BEFORE any read.
+  const access = await authorizeProtectedScopes(req, dbUrl, { userId, groupId });
+  if (access.reject) return res.status(access.reject.status).json({ ...access.reject.body, query });
 
   // Persistent Search LKG runtime.
   //
@@ -478,16 +494,19 @@ export default async function handler(req, res) {
       } catch (_) {}
     }
 
+    const layerStatuses = [];
     const enriched = await Promise.all(searchProducts.map(async p => {
       if (!p.barcode || !isValidBarcode(p.barcode) || !dbUrl)
         return { ...p, prices: [], source: 'none' };
       const layered = await buildLayeredPrices(
-        dbUrl, p.barcode, userId, groupId,
+        dbUrl, p.barcode, access,
         hasLoc, userLat, userLng, radius,
         wantApproximate, {},
         storeIndex
-      ).catch(() => ({ prices: [], source: 'none', communityWarning: null }));
-      return { ...p, ...layered };
+      ).catch(() => ({ prices: [], source: 'none', communityWarning: null, protectedStatus: null }));
+      const { protectedStatus, ...publicLayered } = layered;
+      layerStatuses.push(protectedStatus);
+      return { ...p, ...publicLayered };
     }));
 
     // Relevance score per product (deterministic, Hebrew-aware)
@@ -547,6 +566,7 @@ export default async function handler(req, res) {
       syncStatus,
       offStatus: offSearch.status,
       offPartialFailure,
+      ...protectedStatusFields(access, layerStatuses),
       ...(lkgResolution ? {
         lkgSource: lkgResolution.source,
         lkgDegraded: lkgResolution.degraded,
@@ -561,7 +581,8 @@ export default async function handler(req, res) {
     console.error('[prices] search error:', e.message);
     timings.totalMs = Date.now() - t0;
     return res.status(200).json({
-      version: '6.3.0', query, results: [], error: e.message,
+      version: '6.3.0', query, results: [], error: 'search_failed',
+      ...protectedStatusFields(access, [null]),
       ...(isDebug ? { timings } : {}),
     });
   }
@@ -581,20 +602,30 @@ export default async function handler(req, res) {
 // storeIndex: pass pre-loaded stores (search mode) or undefined to lazy-load (barcode mode)
 // ─────────────────────────────────────────────────────────────────────────────
 async function buildLayeredPrices(
-  dbUrl, barcode, userId, groupId,
+  dbUrl, barcode, access,
   hasLoc, lat, lng, radius,
   wantApproximate = false,
   timings = {},           // filled by barcode-mode caller
   storeIndex = undefined  // undefined = lazy-load if hasLoc; object = already loaded
 ) {
-  if (!dbUrl) return { prices: [], source: 'none', communityWarning: null };
+  // PROD-AUTH-002: protected layers are read ONLY for scopes that
+  // authorizeProtectedScopes() authorized, via restGetPrivileged() (never an
+  // unauthenticated fallback). Each layer's outcome is reported, never hidden.
+  const scope = access?.scope  || {};
+  const ps = {
+    overrides: access?.status?.overrides || 'not_requested',
+    manual:    access?.status?.manual    || 'not_requested',
+  };
+  if (!dbUrl) return { prices: [], source: 'none', communityWarning: null, protectedStatus: ps };
 
   // ── Phase 1: Official + user-override (parallel, always needed) ──────────
   const tPrice = Date.now();
   const [officialData, overrideData] = await Promise.all([
     restGet(dbUrl, `prices/${barcode}`, READ_TIMEOUT_MS),
-    userId
-      ? restGet(dbUrl, `userPriceOverrides/${userId}/${barcode}`, READ_TIMEOUT_MS).catch(() => null)
+    (ps.overrides === 'authorized' && scope.overrideUid)
+      ? restGetPrivileged(dbUrl, ['userPriceOverrides', scope.overrideUid, barcode], READ_TIMEOUT_MS)
+          .then(v => { ps.overrides = 'ok'; return v; })
+          .catch(() => { ps.overrides = 'unavailable'; return null; })
       : Promise.resolve(null),
   ]);
   timings.priceReadMs = Date.now() - tPrice;
@@ -609,7 +640,7 @@ async function buildLayeredPrices(
       .map(([key, p]) => ({
         ...p, _key: key, source: 'official',
         displayPrice:  overrides[key]?.overridePrice ?? p.price,
-        override:      overrides[key] ?? null,
+        override:      publicOverride(overrides[key]),
         sourceDisplay: overrides[key] ? 'user_override' : 'official',
       }));
 
@@ -656,16 +687,21 @@ async function buildLayeredPrices(
 
   // ── Return official result ───────────────────────────────────────────────
   if (official.length > 0) {
-    let reportsData = null;
-    try {
-      reportsData = await restGet(dbUrl, `priceReports/${barcode}`, 3_000);
-    } catch (_) {}
+    // D5: public sanitized reports only; reader-side allowlist (no identity can pass).
+    // A failed read is reported as communityStatus:'unavailable' — never as "no reports".
+    let reportsData = null, communityStatus = 'ok';
+    if (isReportBarcode(barcode)) {
+      try {
+        reportsData = await restGet(dbUrl, `${REPORTS_PUBLIC_ROOT}/${barcode}`, 3_000);
+      } catch (_) { communityStatus = 'unavailable'; }
+    }
 
-    const communityWarning = buildCommunityWarning(reportsData, official);
+    const communityWarning = buildCommunityWarning(sanitizePublicReports(reportsData), official);
     const latestSync  = Math.max(...official.map(p => p.syncedAt || 0));
     const isStale     = !latestSync || (Date.now() - latestSync) > STALE_MS;
     const lastUpdated = latestSync ? new Date(latestSync).toISOString() : null;
 
+    if (ps.manual === 'authorized') ps.manual = 'not_needed';   // official wins; manual layer not consulted
     return {
       prices:    official.slice(0, MAX_PRICES),
       source:    'firebase_cache',
@@ -673,14 +709,18 @@ async function buildLayeredPrices(
       lastUpdated,
       warning:   isStale ? 'Prices may be outdated — sync pending' : null,
       communityWarning,
+      communityStatus,
+      protectedStatus: ps,
     };
   }
 
   // ── Phase 2: No official — try proxy + manual in parallel ────────────────
   const [proxyData, manualData] = await Promise.all([
     restGet(dbUrl, `proxyCache/${barcode}`, READ_TIMEOUT_MS).catch(() => null),
-    groupId
-      ? restGet(dbUrl, `manualPrices/${groupId}/${barcode}`, READ_TIMEOUT_MS).catch(() => null)
+    (ps.manual === 'authorized' && scope.manualGroupId)
+      ? restGetPrivileged(dbUrl, ['manualPrices', scope.manualGroupId, barcode], READ_TIMEOUT_MS)
+          .then(v => { ps.manual = 'ok'; return v; })
+          .catch(() => { ps.manual = 'unavailable'; return null; })
       : Promise.resolve(null),
   ]);
 
@@ -707,7 +747,8 @@ async function buildLayeredPrices(
   }
 
   if (proxy.length > 0) {
-    return { prices: proxy.slice(0, MAX_PRICES), source: 'proxy', communityWarning: null };
+    if (ps.manual === 'ok') ps.manual = 'not_needed';
+    return { prices: proxy.slice(0, MAX_PRICES), source: 'proxy', communityWarning: null, protectedStatus: ps };
   }
 
   // D. Manual family prices (groupId scoped)
@@ -717,7 +758,7 @@ async function buildLayeredPrices(
     manual = Object.values(manualData)
       .filter(p => p?.price > 0)
       .map(p => ({
-        ...p,
+        ...publicManualRow(p),
         source: 'manual',
         displayPrice: p.price,
         city: cityForApi(p),
@@ -742,10 +783,65 @@ async function buildLayeredPrices(
   }
 
   if (manual.length > 0) {
-    return { prices: manual.slice(0, MAX_PRICES), source: 'manual', communityWarning: null };
+    return { prices: manual.slice(0, MAX_PRICES), source: 'manual', communityWarning: null, protectedStatus: ps };
   }
 
-  return { prices: [], source: 'none', communityWarning: null };
+  return { prices: [], source: 'none', communityWarning: null, protectedStatus: ps };
+}
+
+// ── PROD-AUTH-002: protected-field allowlists ─────────────────────────────────
+// Overrides: the client only needs to know an override applied (its price is
+// already reflected in displayPrice). Personal notes (`reason`) are not returned.
+function publicOverride(o) {
+  if (!o || typeof o !== 'object') return null;
+  return { overridePrice: o.overridePrice ?? null, updatedAt: o.updatedAt ?? null };
+}
+
+// Manual family rows: store/price/display fields only. Never echo internal
+// identity metadata (submittedByUserId, userId, submittedBy, groupId), avatars
+// or free-text notes. submittedByDisplayName is returned to verified members only
+// (the caller passed the membership check) and is what the existing UI badge shows.
+const MANUAL_PUBLIC_FIELDS = [
+  'barcode', 'name', 'price', 'chainId', 'chainName', 'storeId', 'storeName',
+  'address', 'city', 'unit', 'quantity', 'submittedAt', 'submittedByDisplayName',
+  'approximateLocation',
+];
+function publicManualRow(p) {
+  const out = {};
+  for (const k of MANUAL_PUBLIC_FIELDS) if (p[k] !== undefined) out[k] = p[k];
+  return out;
+}
+
+// Response fields describing protected layers. Emitted only when a protected
+// scope was requested. `protectedComplete:false` means personal/family layers
+// could not be served, so the result must not be treated as complete.
+//   per layer: 'ok' | 'not_needed' | 'unavailable' | 'public_only' | 'not_requested'
+//   'public_only' = legacy request without an Authorization header: the protected
+//   scope was discarded and only public data was served (never complete).
+const STATUS_RANK = { unavailable: 3, ok: 1, not_needed: 1, authorized: 1, not_requested: 0 };
+function worstStatus(list, requested) {
+  if (requested === 'not_requested') return 'not_requested';
+  if (requested === 'unavailable')   return 'unavailable';
+  if (requested === 'public_only')   return 'public_only';
+  let worst = null;
+  for (const s of list) {
+    if (s == null) return 'unavailable';
+    if (worst === null || (STATUS_RANK[s] ?? 3) > (STATUS_RANK[worst] ?? 3)) worst = s;
+  }
+  if (worst === null || worst === 'authorized') return 'ok';
+  return worst;
+}
+function protectedStatusFields(access, layerStatuses) {
+  const req = access?.status || {};
+  if ((req.overrides || 'not_requested') === 'not_requested' &&
+      (req.manual    || 'not_requested') === 'not_requested') return {};
+  const list = Array.isArray(layerStatuses) ? layerStatuses : [];
+  const overrides = worstStatus(list.map(s => (s == null ? null : s.overrides)), req.overrides || 'not_requested');
+  const manual    = worstStatus(list.map(s => (s == null ? null : s.manual)),    req.manual    || 'not_requested');
+  return {
+    protectedStatus:   { overrides, manual },
+    protectedComplete: ![overrides, manual].some(s => s === 'unavailable' || s === 'public_only'),
+  };
 }
 
 // ── Filter prices to stores within radius ────────────────────────────────────
@@ -803,36 +899,13 @@ function filterByRadius(
 }
 
 // ── Build community warning from price reports ────────────────────────────────
-function buildCommunityWarning(reportsData, officialPrices) {
-  if (!reportsData || typeof reportsData !== 'object') return null;
-  const thirtyDaysAgo = Date.now() - 30 * 24 * 3600_000;
-  const warnings      = [];
-
-  for (const [chainKey, chainReports] of Object.entries(reportsData)) {
-    if (!chainReports) continue;
-    const recent = Object.values(chainReports)
-      .filter(r => r?.reportedAt && new Date(r.reportedAt).getTime() > thirtyDaysAgo);
-    if (recent.length < 2) continue;
-
-    const prices = recent.map(r => r.reportedPrice).filter(p => isValidPrice(p));
-    if (!prices.length) continue;
-
-    const minP = Math.min(...prices), maxP = Math.max(...prices);
-    const officialForChain = officialPrices.find(
-      p => `${p.chainId || ''}_${p.storeId || ''}` === chainKey
-    );
-    if (officialForChain) {
-      warnings.push({
-        chainKey,
-        chainName:     officialForChain.chainName || '',
-        officialPrice: officialForChain.price,
-        reportCount:   recent.length,
-        reportedMin:   minP,
-        reportedMax:   maxP,
-        message: `${recent.length} משתמשים דיווחו מחיר שונה: ₪${minP.toFixed(2)}${minP !== maxP ? `–₪${maxP.toFixed(2)}` : ''}`,
-      });
-    }
-  }
+function buildCommunityWarning(reports, officialPrices) {
+  // D5: input is sanitizePublicReports() output — { chainKey: { id: {reportedPrice, reportedAt} } }.
+  // Same semantics as before (30 days, ≥2 reports, official row required), shared with the client.
+  const warnings = buildCommunityWarnings(reports, officialPrices, { requireOfficial: true }).map(w => ({
+    ...w,
+    message: `${w.reportCount} משתמשים דיווחו מחיר שונה: ₪${w.reportedMin.toFixed(2)}${w.reportedMin !== w.reportedMax ? `–₪${w.reportedMax.toFixed(2)}` : ''}`,
+  }));
   return warnings.length > 0 ? warnings : null;
 }
 

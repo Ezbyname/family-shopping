@@ -234,7 +234,8 @@ await test('L1. leave group opens app dialog with Hebrew text (group name as tex
   const s = sandbox(); s.leave(); await tick();
   ok(isOpen(s), 'dialog shown'); eq(s.spy.nativeConfirm, 0, 'native confirm calls');
   eq($(s, 'app-confirm-title').textContent, 'עזיבת קבוצה');
-  eq($(s, 'app-confirm-body').textContent, 'עזוב את "משפחת כהן"?\nתוכל להצטרף מחדש בעזרת הקוד.');
+  // RG-03 (3.2.8): rejoining requires a new invitation (the six-digit code alone no longer works).
+  eq($(s, 'app-confirm-body').textContent, 'עזוב את "משפחת כהן"?\nכדי לחזור תצטרך קישור הזמנה חדש מבן משפחה.');
   eq($(s, 'app-confirm-ok').textContent, 'עזוב קבוצה');
   eq($(s, 'app-confirm-cancel').textContent, 'ביטול');
 });

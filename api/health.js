@@ -4,7 +4,7 @@
 //
 // v1.1.0: reads via fetch() REST API (no Admin SDK WebSocket) — fast on Vercel
 
-import { getDbUrl, getAdminToken, restGet, setCors } from './_firebase.js';
+import { getDbUrl, getAdminToken, restGet, setCors, firebaseEnvCheck } from './_firebase.js';
 
 const INIT_TIMEOUT_MS = 8_000;
 const PING_TIMEOUT_MS = 5_000;
@@ -17,11 +17,15 @@ export default async function handler(req, res) {
   const timings = { initMs: null, pingMs: null, totalMs: null };
 
   // ── 1. Config check ───────────────────────────────────────────────────────
+  // RG-07: non-secret environment identity (public project id / guard reason code only).
+  const envCheck = firebaseEnvCheck();
+  const firebaseEnv = envCheck.ok ? { projectId: envCheck.projectId, enforced: envCheck.enforced } : { rejected: envCheck.reason };
   const dbUrl = getDbUrl();
   if (!dbUrl) {
     timings.totalMs = Date.now() - t0;
     return res.status(503).json({
       ok: false,
+      firebaseEnv,
       error: 'Firebase not initialized (missing FIREBASE_DATABASE_URL)',
       timestamp: new Date().toISOString(),
       timings,
@@ -71,6 +75,7 @@ export default async function handler(req, res) {
   timings.totalMs = Date.now() - t0;
   return res.status(200).json({
     ok: true,
+    firebaseEnv,
     timestamp: new Date().toISOString(),
     timings,
     db: pingData,

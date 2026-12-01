@@ -2,6 +2,8 @@
 // Exercises the real handler; all Firebase REST calls are mocked.
 
 import handler, { _resetStoreCache } from '../api/prices.js';
+// PROD-AUTH-002: protected layers (userId / groupId) now require a verified caller; see tests/_verified-caller.mjs.
+import { useVerifiedCaller, isMembershipUrl, TEST_GROUP } from './_verified-caller.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -17,8 +19,8 @@ function expect(name, got, expected) {
   }
 }
 
-function makeReq(query = {}) {
-  return { method: 'GET', query, headers: {} };
+function makeReq(query = {}, headers = {}) {
+  return { method: 'GET', query, headers };
 }
 
 function makeRes() {
@@ -30,8 +32,8 @@ function makeRes() {
   return res;
 }
 
-async function callHandler(query) {
-  const req = makeReq(query);
+async function callHandler(query, headers = {}) {
+  const req = makeReq(query, headers);
   const res = makeRes();
   await handler(req, res);
   return res._body;
@@ -99,6 +101,7 @@ function buildFetch({
     if (url.includes('/proxyCache/'))
       return { ok: true, json: async () => proxy };
 
+    if (isMembershipUrl(url)) return { ok: true, json: async () => ({ name: 'Test member' }) };
     if (url.includes('/manualPrices/'))
       return { ok: true, json: async () => manual };
 
@@ -259,7 +262,7 @@ function buildFetch({
 
   const body = await withMock(
     buildFetch({ official: {}, proxy: null, manual }),
-    () => callHandler({ barcode: '7290010935007', groupId: 'test-group' }),
+    () => callHandler({ barcode: '7290010935007', groupId: TEST_GROUP }, useVerifiedCaller()),
   );
 
   expect('manual source', body?.source, 'manual');

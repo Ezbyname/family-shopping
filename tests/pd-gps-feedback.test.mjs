@@ -73,6 +73,7 @@ function makeSheet({ geo, mode = 'radius' } = {}) {
   const win = {};
   const factory = new Function(
     'document', 'localStorage', 'navigator', 'window', 'log', 'fetchImpl', 'pdEmptyStateKind', 'pdGpsErrorKind', `
+    let _pdProtectedIncomplete = false; // PROD-AUTH-002 state used by _renderPriceDetail
     let _selectedLocation = null, _pdPrices = [], _pdFromCache = false, _pdBlocked = 'no-location',
         _pdGpsState = 'idle', _pdGpsError = null, _pdMode = ${JSON.stringify(mode)}, _pdLastUpdateBy = null;
     const _pdBarcode = '7290004131074', _pdName = 'חלב', PRICE_CACHE_TTL = 0, lastSearchQuery = '';

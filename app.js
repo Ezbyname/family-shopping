@@ -1,33 +1,39 @@
 import { pdHasLoc as _pdHasLocFn, pdInitialMode, pdEffectiveRadius as pdEffR, pdCacheKey as pdCKFn, pdRowEligible, pdBuildRequestUrl, pdExtractRows, pdNameFallbackUrl, pdShouldUseFallback, pdFallbackRows, pdEmptyStateKind, pdGpsErrorKind } from './js/pd-location.js';
 import { bpSelectName, bpConsumeBatches, bpFetchCorpus, bpIsIncompleteHebrewCorpus } from './js/bp-search.js';
+import { fetchWithProtectedScope, stripProtectedParams, hasProtectedParams, sessionUid, bodyProtectedIncomplete, protectedCacheScope, protectedAccessDenied, invalidateProtectedScope,
+         membershipKey, membershipState, membershipVerified, noteMembershipVerified, noteMembershipDenied,
+         noteMembershipUnverified, membershipCheckpoint, manualStatusVerifiesMembership, classifyMembershipEvent } from './js/api-auth.js';
 import { storeRowTitle, storeAddressLine, navDestination, branchNavTarget, googleMapsUrl, wazeUrl, NAV_ICON_GOOGLE, NAV_ICON_WAZE } from './js/store-ui.js';
 import { bpSelectBroadCandidates, IL_BRAND_TOKENS } from './js/bp-intent.js';
 import { bpDedupeProducts, bpPickerView, bpPage, RESULT_CAP, PICKER_INITIAL } from './js/bp-results.js';
 import { bpTranslate } from './js/bp-translation.js';
 import { bpSelectStrictCandidates } from './js/bp-strict.js';
 import { NEARBY_MODE_KEY, restoreNearbyMode, persistNearbyMode } from './js/nearby-state.js';
+import { REPORTS_PUBLIC_ROOT, isReportBarcode, isReportChainKey, newReportId, publicReportPath, buildPublicReport,
+         sanitizePublicReports, buildCommunityWarnings as prBuildCommunityWarnings } from './js/price-reports.js';
+import { INVITE_ROOT, INVITE_MSG, newInviteToken, inviteLink, parseInviteInput, inviteFromLocation, buildInviteRecord,
+         inviteStatus, buildJoinUpdate, buildCreateUpdate, newGroupId } from './js/group-invites.js';
+import { selectFirebaseConfig } from './js/firebase-env.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getDatabase, ref, set, get, push, onValue, update, remove }
+import { getDatabase, ref, set, get, push, onValue, update, remove, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
 import { getAuth, signInAnonymously, onAuthStateChanged }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
-const FB = {
-  apiKey:"AIzaSyC_D-qyOz_N8EkvYUMmt3TAgpi5P9q7sTw",
-  authDomain:"family-shopping-list-7ad33.firebaseapp.com",
-  databaseURL:"https://family-shopping-list-7ad33-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId:"family-shopping-list-7ad33",
-  storageBucket:"family-shopping-list-7ad33.firebasestorage.app",
-  messagingSenderId:"844977987151",
-  appId:"1:844977987151:web:09ca0aefa9b9727318543a"
-};
+// RG-07: Firebase project chosen from the EXACT host (js/firebase-env.js). Unknown host → fail closed.
+const FB_ENV = selectFirebaseConfig(location.hostname);
+if (!FB_ENV) {
+  document.body.innerHTML = '<p dir="rtl" style="padding:24px;font:16px sans-serif">⚠️ סביבה לא מוכרת — האפליקציה לא הופעלה.</p>';
+  throw new Error('[firebase-env] unknown or inconsistent host — Firebase not initialized');
+}
+const FB = FB_ENV.config;
 const app = initializeApp(FB);
 const db  = getDatabase(app);
 
 // ── APP VERSION ────────────────────────────────────────────────────────────
 // Single source of truth for the frontend build. BUMP on every shipped fix so
 // "which build am I running?" is answerable from the UI (group/settings sheet).
-const APP_VERSION = '3.2.7';   // 2026-11: stable release — 3.2.6 + scoped price-detail empty state & exact-barcode fallback guard (P1), app-style confirmation dialogs (P2), per-branch navigation in full-cart comparison (FS-CART-BRANCH-NAV-001)
+const APP_VERSION = '3.2.8';   // 2026-12: security release — PROD-AUTH-002 (verified-caller protected prices, BC-23 cache isolation, RG-03 single-use invitations, D5 sanitized reports, BASKET-01 savings, RG-07 environment isolation)
 
 // ── DEPARTMENT GROUPING (Stage 4) ──────────────────────────────────────────
 import { DEPARTMENTS, DEPT_OVERRIDES, DEPT_KEYWORDS, _normText, getItemDepartment } from './js/product-taxonomy.js';
@@ -242,63 +248,87 @@ window.createGroup=async function(){
     return;
   }
 
-  const code=String(Math.floor(100000+Math.random()*900000));
-  groupId=code; groupName=grp;
-  myId=fbUser.uid;
-  myName=name;
-  console.log('[createGroup] auth ok | uid:', myId, '| code:', code);
-
-  // ── Step 2: write group info ──
+  // ── Step 2: create group info + own member record in ONE atomic update (RG-03) ──
+  let code;
   try {
-    await set(ref(db,`groups/${code}/info`),{name:grp,code});
+    code = await _createGroupAtomic(grp, fbUser.uid, { name, id: fbUser.uid, joined: Date.now() });
   } catch(e) {
-    console.error('[createGroup] group_write_failed:', e.message);
+    console.error('[createGroup] group_create_failed:', e.message);
     toast('לא הצלחנו ליצור קבוצה — בדוק חיבור והרשאות');
     return;
   }
-
-  // ── Step 3: write creator as member ──
-  try {
-    await set(ref(db,`groups/${code}/members/${myId}`),{name,id:myId,joined:Date.now()});
-  } catch(e) {
-    console.error('[createGroup] member_write_failed:', e.message);
-    toast('לא הצלחנו ליצור קבוצה — שגיאת כתיבה לחברים');
-    return;
-  }
+  groupId=code; groupName=grp;
+  myId=fbUser.uid;
+  myName=name;
+  console.log('[createGroup] created | uid:', myId, '| group:', code);
 
   saveLocal(); connectToGroup();
   upsertUserProfile(myId).catch(() => {});
 };
 
-// Returns 'yes' | 'no' | null (dismissed)
-function _showDuplicateMemberDialog(name) {
-  return new Promise(resolve => {
-    const safe = esc(name);
-    const id   = 'dup-member-dlg';
-    const el   = document.createElement('div');
-    el.id      = id;
-    el.style.cssText = 'position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5);direction:rtl';
-    el.innerHTML = `
-      <div style="background:var(--surface,#fff);border-radius:18px;padding:24px 20px;max-width:320px;width:90%;text-align:center;box-shadow:0 8px 40px rgba(0,0,0,.18)">
-        <div style="font-size:16px;font-weight:800;margin-bottom:10px">קיים כבר חבר בשם "${safe}"</div>
-        <div style="font-size:14px;color:var(--muted,#888);margin-bottom:20px">האם אתה אותו אדם?</div>
-        <div style="display:flex;gap:10px;justify-content:center">
-          <button id="dup-yes" style="flex:1;padding:12px;border-radius:12px;border:none;background:var(--accent,#22c55e);color:#fff;font-size:15px;font-weight:700;cursor:pointer">כן</button>
-          <button id="dup-no"  style="flex:1;padding:12px;border-radius:12px;border:1.5px solid var(--border,#ddd);background:transparent;font-size:15px;cursor:pointer">לא</button>
-        </div>
-      </div>`;
-    document.body.appendChild(el);
-    const cleanup = ans => { el.remove(); resolve(ans); };
-    document.getElementById('dup-yes').onclick = () => cleanup('yes');
-    document.getElementById('dup-no').onclick  = () => cleanup('no');
-    el.addEventListener('click', e => { if (e.target === el) cleanup(null); });
-  });
+// RG-03: the SDK reports a denial as 'PERMISSION_DENIED: …' on writes but 'Permission denied' on get().
+const _isDenied = e => /PERMISSION_DENIED|permission denied/i.test(String(e?.message || e || ''));
+
+// RG-03: a group is created only as ONE atomic update (info + the creator's own member
+// record); the rules refuse it if the ID already exists, so retry with a fresh ID.
+async function _createGroupAtomic(grpName, uid, memberRecord) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const code = newGroupId();
+    try {
+      await update(ref(db), buildCreateUpdate({ groupId: code, groupName: grpName, uid, memberRecord }));
+      return code;
+    } catch (e) {
+      lastErr = e;
+      if (!_isDenied(e)) break;   // network etc.: no blind retries
+    }
+  }
+  throw lastErr || new Error('group_create_failed');
 }
 
+// RG-03: join with a single-use invitation. Returns { groupId, groupName } or null (toast shown).
+// The six-digit group ID alone is never enough; the token is never logged or persisted.
+async function _joinWithInvite(rawInput, uid, memberName) {
+  const parsed = parseInviteInput(rawInput);
+  if (parsed.kind !== 'token') { toast(parsed.kind === 'legacy' ? INVITE_MSG.legacy : INVITE_MSG.invalid); return null; }
+  const token = parsed.token;
+  let rec;
+  try {
+    const snap = await get(ref(db, `${INVITE_ROOT}/${token}`));
+    rec = snap.exists() ? snap.val() : null;
+  } catch (e) {
+    console.error('[join] invite_read_failed');
+    toast(_isDenied(e) ? INVITE_MSG.missing : INVITE_MSG.network);
+    return null;
+  }
+  const st = inviteStatus(rec);
+  // Already a member (e.g. reopened an old link): never consume the invite, just continue.
+  if (rec?.g) {
+    try {
+      const mine = await get(ref(db, `groups/${rec.g}/members/${uid}`));
+      if (mine.exists()) return { groupId: rec.g, groupName: rec.n || rec.g, already: true };
+    } catch (_) { /* not a member: membership read is denied — continue */ }
+  }
+  if (st !== 'ok') { toast(INVITE_MSG[st] || INVITE_MSG.denied); return null; }
+  try {
+    await update(ref(db), buildJoinUpdate({ groupId: rec.g, token, uid,
+      memberRecord: { name: memberName, id: uid, joined: Date.now() } }));
+  } catch (e) {
+    console.error('[join] member_write_failed:', _isDenied(e) ? 'PERMISSION_DENIED' : 'error');
+    toast(_isDenied(e) ? INVITE_MSG.denied : INVITE_MSG.network);
+    return null;
+  }
+  return { groupId: rec.g, groupName: rec.n || rec.g, already: false };
+}
+
+// RG-03 (3.2.8): joining requires a single-use invitation link/token. The six-digit
+// group code alone never grants membership. Automatic profile transfer by matching
+// display name was REMOVED: a name proves nothing, and an invitation authorizes
+// joining, not taking over another member's profile or deleting their record.
 window.joinGroup=async function(){
   const name=document.getElementById('jn-name').value.trim();
-  const code=document.getElementById('jn-code').value.trim();
-  if(!name||code.length!==6){toast('⚠️ מלא שם וקוד 6 ספרות');return;}
+  const raw=document.getElementById('jn-code').value.trim();
+  if(!name||!raw){toast('⚠️ מלא שם והדבק קישור הזמנה');return;}
 
   // ── Step 1: real Firebase UID (8s timeout) ──
   let fbUser;
@@ -311,85 +341,15 @@ window.joinGroup=async function(){
     return;
   }
 
-  // ── Step 2: verify group exists ──
-  let info;
-  try {
-    const snap=await get(ref(db,`groups/${code}/info`));
-    if(!snap.exists()){toast('❌ קבוצה לא נמצאה');return;}
-    info=snap.val();
-  } catch(e) {
-    console.error('[joinGroup] group_read_failed:', e.message);
-    const msg = (e.message||'');
-    if (msg.includes('PERMISSION_DENIED') || msg.toLowerCase().includes('permission denied'))
-      toast('❌ אין גישה לקבוצה — ודא שהקוד נכון ושהקבוצה קיימת');
-    else
-      toast('❌ שגיאת רשת — נסה שוב');
-    return;
-  }
+  // ── Step 2: validate + consume the invitation atomically with our own member record ──
+  const joined = await _joinWithInvite(raw, fbUser.uid, name);
+  if (!joined) return;
 
-  // ── Step 2.5: duplicate member name check ──
-  let dupUid = null, dupMemberData = null;
-  try {
-    const mSnap = await get(ref(db, `groups/${code}/members`));
-    if (mSnap.exists()) {
-      const normNew = normalizeName(name);
-      const entry = Object.entries(mSnap.val()).find(
-        ([uid, m]) => uid !== fbUser.uid && normalizeName(m.name || '') === normNew
-      );
-      if (entry) { dupUid = entry[0]; dupMemberData = entry[1]; }
-    }
-  } catch(_) { /* non-critical — proceed if members can't be read yet */ }
-
-  if (dupUid !== null) {
-    const answer = await _showDuplicateMemberDialog(name);
-    if (answer === 'no') {
-      const nameEl = document.getElementById('jn-name');
-      if (nameEl) { nameEl.value = ''; nameEl.focus(); }
-      toast('שם זה כבר קיים — אנא בחר שם אחר');
-      return;
-    }
-    if (answer === null) return; // dialog dismissed without choice
-    // answer === 'yes' → transfer existing member profile to this session's UID,
-    // then remove the old UID entry so member count stays exactly the same.
-  }
-
-  groupId=code; groupName=info.name;
+  groupId=joined.groupId; groupName=joined.groupName;
   myId=fbUser.uid;
   myName=name;
-  console.log('[joinGroup] auth ok | uid:', myId, '| group:', code);
-
-  // ── Step 3: write member ──
-  // YES flow: carry the full existing profile (joined date, role, avatar, etc.)
-  //           so no history or preferences are lost.
-  // NEW flow: write minimal record with current timestamp.
-  const memberRecord = dupMemberData
-    ? { ...dupMemberData, id: myId, updatedAt: Date.now() }   // preserve all existing fields
-    : { name, id: myId, joined: Date.now() };
-  try {
-    await set(ref(db, `groups/${code}/members/${myId}`), memberRecord);
-  } catch(e) {
-    console.error('[joinGroup] member_write_failed:', e.message);
-    toast('לא הצלחנו להצטרף — בדוק הרשאות');
-    return;
-  }
-
-  // Remove old UID entry so the member count stays the same (no duplicate rows).
-  // Best-effort — a silent failure here leaves an extra row but doesn't break the app.
-  if (dupUid !== null) {
-    remove(ref(db, `groups/${code}/members/${dupUid}`)).catch(() => {});
-  }
-
-  // Seed myProfile from the copied record so ensureGroupMembership doesn't
-  // overwrite the preserved avatar/role with session defaults.
-  if (dupMemberData) {
-    myProfile = {
-      avatarType:  dupMemberData.avatarType  || 'emoji',
-      avatarValue: dupMemberData.avatarValue || '👤',
-      avatarEmoji: dupMemberData.avatarEmoji || null,
-      displayName: name,
-    };
-    try { localStorage.setItem('fsl_profile', JSON.stringify(myProfile)); } catch(_) {}
-  }
+  const codeEl=document.getElementById('jn-code'); if(codeEl) codeEl.value='';   // do not keep the token in the DOM
+  console.log('[joinGroup] joined | uid:', myId, '| group:', groupId);
 
   saveLocal(); connectToGroup();
   upsertUserProfile(myId).catch(() => {});
@@ -521,6 +481,7 @@ function connectToGroup(){
 
   // Attach all group-scoped listeners (detaches previous ones automatically)
   attachGroupListeners();
+  _mbBindLifecycle();   // BC-23D: membership checkpoints (registered once)
 
   // Save active group to localStorage
   localStorage.setItem('activeGroupId', groupId);
@@ -537,24 +498,22 @@ function connectToGroup(){
 
   toast('👋 שלום '+myName+'!');
 
-  // If the user arrived via an invite link — offer to join that group too
-  if (window._pendingInviteCode) {
-    const inviteCode = window._pendingInviteCode;
-    window._pendingInviteCode = null;
-
-    if (inviteCode === groupId) {
-      // Already a member of this group — nothing to do
-      setTimeout(() => toast('✅ כבר חבר בקבוצה זו'), 1200);
-    } else {
-      // Different group — open the join overlay pre-filled
-      setTimeout(() => {
-        const codeInput = document.getElementById('ag-join-code');
-        if (codeInput) codeInput.value = inviteCode;
-        if (typeof switchAddGroupTab === 'function') switchAddGroupTab('join');
-        document.getElementById('add-group-overlay')?.classList.add('show');
-        toast('🔗 הוזמנת להצטרף לקבוצה — הזן את שמך');
-      }, 1000);
-    }
+  // If the user arrived via an invite link — offer to join that group too (RG-03:
+  // the token is held in memory only; an old six-digit link only explains what to do).
+  if (window._legacyJoinLink) {
+    window._legacyJoinLink = false;
+    setTimeout(() => toast(INVITE_MSG.legacy), 1200);
+  }
+  if (window._pendingInviteToken) {
+    const token = window._pendingInviteToken;
+    window._pendingInviteToken = null;
+    setTimeout(() => {
+      const codeInput = document.getElementById('ag-join-code');
+      if (codeInput) codeInput.value = token;
+      if (typeof switchAddGroupTab === 'function') switchAddGroupTab('join');
+      document.getElementById('add-group-overlay')?.classList.add('show');
+      toast('🔗 הוזמנת להצטרף לקבוצה — לחץ "הצטרף"');
+    }, 1000);
   }
 }
 
@@ -2298,10 +2257,22 @@ window.openMembers=function(){
   document.getElementById('members-overlay').classList.add('show');
 };
 
-window.copyCode = function() {
-  const inviteUrl  = `${location.origin}/?join=${groupId}`;
+// RG-03: every share creates a NEW single-use invitation (72 h). The token travels only in
+// the link's #fragment and is never logged or stored by this app.
+window.copyCode = async function() {
+  if (!db || !groupId || !myId) { toast('⚠️ אין קבוצה פעילה'); return; }
+  let inviteUrl;
+  try {
+    const token = newInviteToken();
+    await set(ref(db, `${INVITE_ROOT}/${token}`), buildInviteRecord({ groupId, groupName, uid: myId }));
+    inviteUrl = inviteLink(location.origin, token);
+  } catch (e) {
+    console.error('[invite] create_failed:', _isDenied(e) ? 'PERMISSION_DENIED' : 'error');
+    toast(_isDenied(e) ? INVITE_MSG.lost : 'לא הצלחנו ליצור הזמנה — נסה שוב');
+    return;
+  }
   const shareTitle = `הצטרף לקבוצה "${groupName}" 🛒`;
-  const shareText  = 'לחץ על הקישור כדי להצטרף לרשימת הקניות המשותפת';
+  const shareText  = 'קישור אישי להצטרפות לרשימת הקניות המשותפת (לאדם אחד, תקף ל-72 שעות)';
 
   if (navigator.share) {
     navigator.share({ title: shareTitle, text: shareText, url: inviteUrl })
@@ -2331,15 +2302,17 @@ function _copyFallback(text) {
   document.body.removeChild(el);
 }
 
-// Detect ?join=XXXXXX in the URL at page load and store for later use.
-// Must run before onAuthStateChanged so the code is ready when the app decides which screen to show.
+// RG-03: detect #invite=<token> (fragment: never sent to the server or in a Referer) at page
+// load. The token is kept in memory only and the address bar is cleaned immediately. An old
+// ?join=NNNNNN link is recognised only to tell the user to ask for a new invitation.
+// Must run before onAuthStateChanged so it is ready when the app decides which screen to show.
 (function _handleInviteParam() {
   try {
-    const code = new URLSearchParams(location.search).get('join');
-    if (code && /^\d{6}$/.test(code)) {
-      window._pendingInviteCode = code;
-      history.replaceState({}, '', location.pathname); // clean URL, no page reload
-    }
+    const found = inviteFromLocation(location);
+    if (found.kind === 'none') return;
+    if (found.kind === 'token') window._pendingInviteToken = found.token;
+    else window._legacyJoinLink = true;
+    history.replaceState({}, '', location.pathname); // clean URL (drops ?query and #fragment), no reload
   } catch (_) {}
 })();
 
@@ -3709,6 +3682,7 @@ window.openIpPreview = function(itemId, imageUrl, name, brand, size, encodedItem
       }
       if (row) {
         row.hidden = false;
+        row.dataset.family = result.prices.some(r => r && r.source === 'manual') ? '1' : '0';   // BC-23D
         const moreEl = row.querySelector('.ip-preview-price-more');
         if (moreEl) moreEl.textContent = chainCount > 1 ? `מתוך ${chainCount} רשתות` : '';
       }
@@ -4033,7 +4007,7 @@ async function tryProxyFetch(query, storeName) {
 //   B. prices/{barcode}/{chainId_storeId}              official XML  ← primary source of truth
 //   C. proxyCache/{barcode}/{chainKey}                 proxy TTL 1h  only if no official
 //   D. manualPrices/{groupId}/{barcode}/{entryId}      family-scoped only if no B/C
-//   E. priceReports → warning signal only, never real price
+//   E. priceReportsPublic/v1 → warning signal only, never real price (D5: sanitized, no identity)
 //
 // Badges: ✅ רשמי | ✏️ תיקון אישי | ⚡ חי | 📝 משפחה | 🚨 אזהרה
 // ══════════════════════════════════════════════════════════════
@@ -4091,7 +4065,7 @@ async function fetchAllPriceLayers(barcode) {
   const tasks = {
     official: get(ref(db, `prices/${barcode}`)),
     proxy:    get(ref(db, `proxyCache/${barcode}`)),
-    reports:  get(ref(db, `priceReports/${barcode}`)),
+    reports:  get(ref(db, `${REPORTS_PUBLIC_ROOT}/${barcode}`)),   // D5: sanitized public node only
     overrides: myId ? get(ref(db, `userPriceOverrides/${myId}/${barcode}`)) : Promise.resolve(null),
     manual:    groupId ? get(ref(db, `manualPrices/${groupId}/${barcode}`)) : Promise.resolve(null),
   };
@@ -4135,10 +4109,11 @@ async function fetchAllPriceLayers(barcode) {
   });
   const manual = Object.values(manualByChain);
 
-  // E. Reports (warning only)
-  const reports = snaps.reports?.exists() ? snaps.reports.val() : {};
+  // E. Reports (warning only) — D5: reader-side allowlist; a failed read is NOT "no reports"
+  const reports = snaps.reports?.exists() ? sanitizePublicReports(snaps.reports.val()) : {};
+  const reportsUnavailable = snaps.reports === null;
 
-  return { official, proxy, manual, overrides, reports };
+  return { official, proxy, manual, overrides, reports, reportsUnavailable };
 }
 
 // ── BUILD DISPLAY PRICES (deterministic priority) ──
@@ -4192,27 +4167,8 @@ function buildDisplayPrices(layers) {
 }
 
 function buildCommunityWarnings(reports, official) {
-  const warnings = [];
-  const thirtyDaysAgo = Date.now() - 30*24*3600*1000;
-  Object.entries(reports).forEach(([chainKey, chainReports]) => {
-    if (!chainReports) return;
-    const recent = Object.values(chainReports)
-      .filter(r => r?.reportedAt && new Date(r.reportedAt).getTime() > thirtyDaysAgo);
-    if (recent.length < 2) return;
-    const prices = recent.map(r=>r.reportedPrice).filter(isValidPrice);
-    if (!prices.length) return;
-    const minP = Math.min(...prices), maxP = Math.max(...prices);
-    const offMatch = official.find(p => `${p.chainId||''}_${p.storeId||''}` === chainKey);
-    warnings.push({
-      chainKey,
-      chainName: offMatch?.chainName || '',
-      officialPrice: offMatch?.price,
-      reportCount: recent.length,
-      reportedMin: minP,
-      reportedMax: maxP,
-    });
-  });
-  return warnings;
+  // D5: shared contract (js/price-reports.js) — 30 days, ≥2 reports, min/max; input re-sanitized.
+  return prBuildCommunityWarnings(sanitizePublicReports(reports), official);
 }
 
 // ── RENDER PRICE ROW ──
@@ -4413,8 +4369,11 @@ window.showProductPricesEnhanced = async function(product) {
   const emptyMsg = radiusActive
     ? `אין מחירים בטווח ${_nearbyRadius} ק"מ`
     : 'עדיין אין מחיר למוצר הזה';
+  // D5: community warnings could not be loaded → say so (never imply "no reports").
+  const communityNote = layers.reportsUnavailable
+    ? `<div class="community-warning-unavailable" style="font-size:11px;color:var(--muted);margin:2px 0 6px">ℹ אזהרות קהילה אינן זמינות כרגע</div>` : '';
   const pricesHTML = displayRows.length
-    ? spreadHTML + firstPage.map((p,i)=>renderPriceRow(p,i===0,displayRows.length,warnings)).join('')
+    ? spreadHTML + communityNote + firstPage.map((p,i)=>renderPriceRow(p,i===0,displayRows.length,warnings)).join('')
     : `<div style="text-align:center;padding:18px 14px;background:var(--accent-dim);
          border:1.5px dashed rgba(22,163,74,.35);border-radius:13px">
          <div style="font-size:30px;margin-bottom:8px">🏷️</div>
@@ -4593,34 +4552,30 @@ window.openReportModal = function(chainKey, storeName, officialPrice, productNam
     `<strong>${esc(storeName)}</strong> · מחיר רשמי: ₪${parseFloat(officialPrice).toFixed(2)}<br>
      <span style="font-size:11px;color:var(--muted)">${esc(productName)}</span>`;
   document.getElementById('report-price-input').value = '';
-  document.getElementById('report-note-input').value = '';
+  const _noteEl = document.getElementById('report-note-input');   // D5: notes are not collected
+  if (_noteEl) _noteEl.value = '';
   document.getElementById('report-overlay').classList.add('show');
 };
 
 window.submitReport = async function() {
   if (!_reportContext) return;
-  const { chainKey, storeName, officialPrice } = _reportContext;
+  const { chainKey } = _reportContext;
   const price = parseFloat(document.getElementById('report-price-input').value);
-  const note  = sanitize(document.getElementById('report-note-input').value, 300);
   if (!isValidPrice(price)) { toast('⚠️ הכנס מחיר שראיתי'); return; }
-  const barcode = _currentScanProduct?.barcode || selectedProduct?.barcode || _pdBarcode || '';
-  if (!isValidBarcode(barcode)) { toast('⚠️ ברקוד חסר'); return; }
-  const m = myProfile || {};
-  const rid = `r_${Date.now()}_${Math.random().toString(36).slice(2,6)}`;
-  console.log(`[report] ${barcode}/${chainKey} ₪${price}`);
+  const barcode = String(_currentScanProduct?.barcode || selectedProduct?.barcode || _pdBarcode || '');
+  if (!isValidBarcode(barcode) || !isReportBarcode(barcode)) { toast('⚠️ ברקוד חסר'); return; }
+  // PROD-AUTH-002 D5: public, sanitized record ONLY — reported price + server time.
+  // No uid, display name, group, note or store text is written anywhere.
+  const path = publicReportPath(barcode, chainKey, newReportId());
+  const record = buildPublicReport(price, serverTimestamp());
+  if (!path || !isReportChainKey(chainKey) || !record) { toast('⚠️ לא ניתן לדווח על סניף זה'); return; }
+  console.log('[report] submitting community report');
   try {
-    await set(ref(db, `priceReports/${barcode}/${chainKey}/${rid}`), {
-      barcode, chainId: chainKey.split('_')[0]||'', chainName: storeName,
-      storeId: chainKey.split('_')[1]||'', storeName,
-      officialPrice, reportedPrice: Math.round(price*100)/100,
-      reportedByUserId: myId, reportedByDisplayName: myName,
-      reportedAt: new Date().toISOString(),
-      note: note||null, evidenceType: 'user_report', status: 'pending',
-    });
+    await set(ref(db, path), record);
     closeOL2('report-overlay');
     toast('📢 תודה! הדיווח נשלח לבדיקה');
     if (selectedProduct) window.showProductPricesEnhanced(selectedProduct);
-  } catch(e) { console.error('[report]', e.message); toast('❌ '+e.message); }
+  } catch(e) { console.error('[report] failed:', e?.code || 'error'); toast('❌ שליחת הדיווח נכשלה'); }
 };
 
 // ── BARCODE SCANNER ──
@@ -5381,13 +5336,15 @@ function attachGroupListeners() {
     items = snap.val() || {};
     renderList(); renderPrices(); updateCounts();
   });
+  const mbKey = membershipKey(auth, groupId);   // BC-23D: evidence applies only to this user+group
   const unsubMembers = onValue(ref(db, `groups/${groupId}/members`), snap => {
     members = snap.val() || {};
     renderAvatars();
     renderList();      // ← live avatar update on all items
     renderProfile();   // ← update header avatar if own profile changed
     updateHeaderAvatar();
-  });
+    _mbOnMembersEvent({ members: snap.val(), uid: sessionUid(auth) }, mbKey);
+  }, err => _mbOnMembersEvent({ error: err }, mbKey));
   const unsubPrices = onValue(ref(db, `groups/${groupId}/prices`), snap => {
     prices = snap.val() || {};
     if (curTab === 'price') renderPrices();
@@ -5470,8 +5427,12 @@ async function ensureGroupMembership(gId, gName) {
 
   const m = myProfile || {};
 
-  // ── 3. Write real UID to members (members.$uid rule allows self-write) ──
+  // ── 3. RG-03: refresh our OWN EXISTING member record only. A missing record means the
+  //    membership was lost (left elsewhere / revoked): never recreate it — rejoining needs a
+  //    new invitation (the rules enforce the same; this avoids any silent self-restore).
   try {
+    const mine = await get(ref(db, `groups/${gId}/members/${realUid}`));
+    if (!mine.exists()) throw new Error('PERMISSION_DENIED: membership missing');
     await update(ref(db, `groups/${gId}/members/${realUid}`), {
       userId:      realUid,
       displayName: myName,
@@ -5495,8 +5456,8 @@ async function ensureGroupMembership(gId, gName) {
   } catch(e) {
     _membershipOk = false;
     console.warn('[multi-group] ensureMembership (members write) failed:', e.message);
-    if ((e.message||'').includes('PERMISSION_DENIED')) {
-      toast('⚠️ בעיית הרשאות — רענן את האפליקציה או פנה למנהל הקבוצה');
+    if (_isDenied(e)) {
+      toast(INVITE_MSG.lost);   // RG-03: membership lost → ask a family member for a new invitation
     }
     return; // don't attempt users write if members write failed
   }
@@ -5774,7 +5735,7 @@ function _renderGroupSheet() {
 window.confirmLeaveGroup = async function() {
   const ok = await appConfirm({                      // FS-UX-DIALOG-001
     title: 'עזיבת קבוצה',
-    body: `עזוב את "${groupName}"?\nתוכל להצטרף מחדש בעזרת הקוד.`,
+    body: `עזוב את "${groupName}"?\nכדי לחזור תצטרך קישור הזמנה חדש מבן משפחה.`,
     confirmLabel: 'עזוב קבוצה',
     icon: '🚪',
   });
@@ -5820,36 +5781,34 @@ window.switchAddGroupTab = function(tab) {
 
 // ── JOIN ANOTHER GROUP ──
 window.joinAnotherGroup = async function() {
-  const code = document.getElementById('ag-join-code').value.trim();
-  if (!code || code.length !== 6) { toast('⚠️ קוד חייב להיות 6 ספרות'); return; }
-  try {
-    const snap = await get(ref(db, `groups/${code}/info`));
-    if (!snap.exists()) { toast('❌ קבוצה לא נמצאה'); return; }
-    const info = snap.val();
-    const newName = info.name || code;
-    closeOL2('add-group-overlay');
-    await switchGroup(code);
-    toast(`✅ הצטרפת לקבוצה: ${newName}`);
-  } catch(e) {
-    const msg = (e.message||'');
-    if (msg.includes('PERMISSION_DENIED') || msg.toLowerCase().includes('permission denied'))
-      toast('❌ שגיאת הרשאות — הקוד שגוי או שאין גישה לקבוצה זו');
-    else
-      toast('❌ ' + msg);
-  }
+  const input = document.getElementById('ag-join-code');
+  const raw = (input?.value || '').trim();
+  if (!raw) { toast('⚠️ הדבק קישור הזמנה'); return; }
+  let fbUser;
+  try { fbUser = await waitForAuthReady(); }
+  catch (_) { toast('לא הצלחנו להצטרף — בעיית אימות'); return; }
+  const joined = await _joinWithInvite(raw, fbUser.uid, myName || 'חבר');   // RG-03: invitation required
+  if (!joined) return;
+  if (input) input.value = '';                                                 // do not keep the token in the DOM
+  if (myGroups && !myGroups[joined.groupId]) myGroups[joined.groupId] = { groupId: joined.groupId, groupName: joined.groupName };
+  closeOL2('add-group-overlay');
+  await switchGroup(joined.groupId);
+  toast(joined.already ? '✅ כבר חבר בקבוצה זו' : `✅ הצטרפת לקבוצה: ${joined.groupName}`);
 };
 
 // ── CREATE ANOTHER GROUP ──
 window.createAnotherGroup = async function() {
   const name = document.getElementById('ag-create-name').value.trim();
   if (!name) { toast('⚠️ הכנס שם קבוצה'); return; }
-  const newCode = String(Math.floor(100000 + Math.random() * 900000));
   try {
-    await set(ref(db, `groups/${newCode}/info`), { name, code: newCode });
+    const fbUser = await waitForAuthReady();
+    // RG-03: info + own member record in ONE atomic update (retries on ID collision)
+    const newCode = await _createGroupAtomic(name, fbUser.uid, { name: myName || 'חבר', id: fbUser.uid, joined: Date.now() });
+    if (myGroups && !myGroups[newCode]) myGroups[newCode] = { groupId: newCode, groupName: name };
     closeOL2('add-group-overlay');
     await switchGroup(newCode);
     toast(`✨ קבוצה נוצרה: ${name}`);
-  } catch(e) { toast('❌ ' + e.message); }
+  } catch(e) { toast('❌ ' + (_isDenied(e) ? 'לא הצלחנו ליצור קבוצה — בדוק חיבור והרשאות' : e.message)); }
 };
 
 // ── renderProfile (called on members update) ──
@@ -6426,17 +6385,20 @@ onAuthStateChanged(auth, async (user) => {
       showScreen('setup-screen');
       showContinueIfReturning();
 
-      // Pre-fill join form if user arrived via an invite link
-      if (window._pendingInviteCode) {
-        const code = window._pendingInviteCode;
-        window._pendingInviteCode = null;
+      // Pre-fill join form if user arrived via an invite link (RG-03: token in memory only)
+      if (window._pendingInviteToken) {
+        const token = window._pendingInviteToken;
+        window._pendingInviteToken = null;
         setTimeout(() => {
           if (typeof switchSetupTab === 'function') switchSetupTab('join');
           const codeInput = document.getElementById('jn-code');
-          if (codeInput) codeInput.value = code;
+          if (codeInput) codeInput.value = token;
           document.getElementById('jn-name')?.focus();
           toast('🔗 הוזמנת להצטרף — הזן את שמך');
         }, 400);
+      } else if (window._legacyJoinLink) {
+        window._legacyJoinLink = false;
+        setTimeout(() => { if (typeof switchSetupTab === 'function') switchSetupTab('join'); toast(INVITE_MSG.legacy); }, 400);
       }
     }
   } else {
@@ -6884,29 +6846,206 @@ const PRICE_CACHE_LS_TTL =  6 * 60 * 60 * 1000; // 6 h localStorage
 
 function _pcKey(barcode) { return 'pc_' + barcode; }
 
+// PROD-AUTH-002 (BC-23): price entries may hold protected layers (personal
+// overrides, family manual prices). Every entry records the identity scope
+// (session uid + active group) it was fetched under and is served ONLY to that
+// scope. Entries without a scope (written by 3.2.7) are never served.
+function _pcScope() { return protectedCacheScope(auth, groupId); }
+function _pcScoped(e) { return e && e.scope === _pcScope() ? e : null; }
+// BC-23D: application-owned price-cache keys ONLY (never any other localStorage key).
+const PC_KEY_RE = /^pc_\d{4,20}$/;
+// BC-23D: an entry holding family-protected rows (manual group prices) is reusable
+// only while membership is SERVER-verified (see js/api-auth.js membership gate).
+// Online: otherwise a cache miss -> fresh authorized read. Never persisted.
+function _pcUsable(e) {
+  const s = _pcScoped(e);
+  if (!s || (s.family && !membershipVerified(auth, groupId))) return null;
+  // A public-only result cached BECAUSE of a denial is reused only while the denial holds
+  // (after a checkpoint / restoration a fresh read must decide).
+  if (s.familyDenied && membershipState(auth, groupId) !== 'denied') return null;
+  return s;
+}
+/** Offline / failure view of a scoped entry: family rows suppressed (flagged) unless verified. */
+function _pcStaleView(e) {
+  const s = _pcScoped(e);
+  if (!s || !s.family || membershipVerified(auth, groupId)) return s;
+  return { ...s, prices: s.prices.filter(p => !(p && p.source === 'manual')), protectedIncomplete: true, familySuppressed: true };
+}
+/** Drop every cached price result (memory + localStorage + price-detail cache)
+ *  and invalidate results still in flight for the current scope. */
+function _priceCachesPurge() {
+  invalidateProtectedScope();
+  for (const k of Object.keys(_priceCache)) delete _priceCache[k];
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && PC_KEY_RE.test(k)) localStorage.removeItem(k);
+    }
+  } catch(_) {}
+  for (const k of Object.keys(_pdCache)) delete _pdCache[k];
+}
+/** BC-23D: protected = family rows or a personal override. */
+function _pcIsProtected(e) {
+  return !!e && (!!e.family || (e.prices || []).some(p => p && (p.source === 'manual' || p.override)));
+}
+/**
+ * BC-23D: membership revoked / unverifiable. Invalidate the scope (epoch++ -> every
+ * response still in flight for it is dropped), purge PROTECTED entries from memory,
+ * localStorage and the price-sheet cache, and re-key purely public entries to the
+ * new scope so public prices stay usable (also offline).
+ */
+function _protectedRevokeCaches() {
+  const old = _pcScope();
+  invalidateProtectedScope();
+  const cur = _pcScope();
+  for (const [k, e] of Object.entries(_priceCache)) {
+    if (!e || e.scope !== old) continue;
+    if (_pcIsProtected(e)) delete _priceCache[k]; else e.scope = cur;
+  }
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k || !PC_KEY_RE.test(k)) continue;
+      let e = null; try { e = JSON.parse(localStorage.getItem(k)); } catch(_) {}
+      if (!e || e.scope !== old) continue;
+      if (_pcIsProtected(e)) localStorage.removeItem(k);
+      else { e.scope = cur; localStorage.setItem(k, JSON.stringify(e)); }
+    }
+  } catch(_) {}
+  for (const [k, e] of Object.entries(_pdCache)) {
+    if (!e || e.scope !== old) continue;
+    if (_pcIsProtected(e)) delete _pdCache[k]; else e.scope = cur;
+  }
+}
+/** BC-23D: remove 3.2.7 unscoped entries and any persisted family entry (app-owned keys only). */
+function _pcCleanupLegacy() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k || !PC_KEY_RE.test(k)) continue;
+      let e = null; try { e = JSON.parse(localStorage.getItem(k)); } catch(_) {}
+      if (!e || typeof e.scope !== 'string' || e.family || (e.prices || []).some(p => p && p.source === 'manual'))
+        localStorage.removeItem(k);
+    }
+  } catch(_) {}
+}
+_pcCleanupLegacy();
+
+/**
+ * BC-23D: membership revocation. `denied` = confirmed (API 403 / listener
+ * PERMISSION_DENIED); otherwise removal EVIDENCE (members snapshot without the uid,
+ * group deleted) that a fresh authorized read must settle. Either way: scope epoch++
+ * (pending responses dropped), protected cache entries purged, displayed family
+ * prices removed. Shopping-list data and server membership are never touched.
+ */
+function _membershipRevoked({ denied = true, skipBasket = false } = {}) {
+  if (denied) noteMembershipDenied(auth, groupId); else noteMembershipUnverified(auth, groupId);
+  _protectedRevokeCaches();
+  _protectedUiRevoke({ skipBasket });
+}
+
+/**
+ * BC-23D: remove family-protected prices from what is CURRENTLY displayed and flag
+ * the result incomplete (existing banners). Public rows stay. Returns true when
+ * anything family-protected was on screen. Bounded: one chip pass, one basket re-run.
+ */
+function _protectedUiRevoke({ skipBasket = false } = {}) {
+  let shown = false;
+  // Price-detail sheet
+  if (Array.isArray(_pdPrices) && _pdPrices.some(p => p && p.source === 'manual')) {
+    shown = true;
+    _pdPrices = _pdPrices.filter(p => !(p && p.source === 'manual'));
+    _pdProtectedIncomplete = true;
+    if (document.getElementById('price-detail-overlay')?.classList.contains('show')) _renderPriceDetail();
+  }
+  // Price chips that display a family price
+  let chips = 0;
+  document.querySelectorAll('.price-chip-area[data-family="1"]').forEach(el => {
+    el.innerHTML = ''; el.dataset.family = '0'; delete el.dataset.loaded; delete el.dataset.fingerprint; chips++;
+  });
+  const ipRow = document.getElementById('ip-preview-price-row');
+  if (ipRow && ipRow.dataset.family === '1') { ipRow.hidden = true; ipRow.dataset.family = '0'; shown = true; }
+  // Basket comparison showing family prices (or with a request in flight for this scope)
+  const bcOpen = document.getElementById('bc-overlay')?.classList.contains('show');
+  const bcFamily = (_bcAllResults || []).some(st => (st.items || []).some(i => i && i.source === 'manual'));
+  if (!skipBasket && bcOpen && (bcFamily || _bcAbort)) { shown = true; window.openBasketCompare(_bcFocusStore); }
+  else if (!skipBasket && bcFamily) { _bcAllResults = []; shown = true; }
+  if (chips) { shown = true; loadItemPricesInBackground(); }
+  _updateListTotals();
+  return shown;
+}
+
+/** BC-23D: members-listener evidence for the key it was attached for. */
+function _mbOnMembersEvent(evt, forKey) {
+  if (!forKey || membershipKey(auth, groupId) !== forKey) return;   // stale listener (old user/group)
+  const kind = classifyMembershipEvent(evt);
+  if (kind === 'listed') {                       // NOT proof (may be local/optimistic) — only re-enables a check
+    if (membershipState(auth, groupId) === 'denied') membershipCheckpoint(auth, groupId);
+    return;
+  }
+  if (kind === 'error') { noteMembershipUnverified(auth, groupId); return; }   // not a removal
+  _membershipRevoked({ denied: kind === 'denied' });                          // 'denied' | 'absent'
+}
+
+/** BC-23D: lifecycle checkpoints (single registration; no polling). */
+let _mbLifecycleBound = false;
+function _mbBindLifecycle() {
+  if (_mbLifecycleBound) return;
+  _mbLifecycleBound = true;
+  onValue(ref(db, '.info/connected'), snap => _mbLifecycle(snap.val() === true ? 'reconnect' : 'disconnect'));
+  document.addEventListener('visibilitychange', () =>
+    _mbLifecycle(document.visibilityState === 'visible' ? 'resume' : 'hidden'));
+}
+function _mbLifecycle(kind) {
+  if (!membershipKey(auth, groupId)) return;
+  if (kind === 'hidden' || kind === 'disconnect') noteMembershipUnverified(auth, groupId);
+  else membershipCheckpoint(auth, groupId);       // resume / reconnect: must be re-established
+  if (kind === 'hidden') return;
+  // Displayed family prices are no longer verified: remove them; online, one fresh
+  // authorized read restores them for a member (403 for a removed one).
+  const pdHadFamily = Array.isArray(_pdPrices) && _pdPrices.some(p => p && p.source === 'manual');
+  _protectedUiRevoke({ skipBasket: kind === 'disconnect' });
+  if (kind !== 'disconnect' && pdHadFamily && navigator.onLine &&
+      document.getElementById('price-detail-overlay')?.classList.contains('show')) _pdRefreshPrices();
+}
+
 function _pcLoadLS(barcode) {
   try {
     const raw = localStorage.getItem(_pcKey(barcode));
     if (!raw) return null;
     const obj = JSON.parse(raw);
     if (!obj || Date.now() - (obj.ts || 0) > PRICE_CACHE_LS_TTL) return null;
-    return obj;
+    return _pcUsable(obj);
+  } catch(_) { return null; }
+}
+/** Raw (TTL-checked) localStorage entry; callers apply _pcScoped/_pcStaleView. */
+function _pcLoadRawLS(barcode) {
+  try {
+    const obj = JSON.parse(localStorage.getItem(_pcKey(barcode)) || 'null');
+    return obj && Date.now() - (obj.ts || 0) <= PRICE_CACHE_LS_TTL ? obj : null;
   } catch(_) { return null; }
 }
 function _pcSaveLS(barcode, entry) {
   try { localStorage.setItem(_pcKey(barcode), JSON.stringify(entry)); } catch(_) {}
 }
 function _pcGet(barcode) {
-  const m = _priceCache[barcode];
+  const m = _pcUsable(_priceCache[barcode]);
   if (m && Date.now() - m.ts < PRICE_CACHE_TTL) return m;
   const ls = _pcLoadLS(barcode);
   if (ls) { _priceCache[barcode] = ls; return ls; }
   return null;
 }
-function _pcSet(barcode, prices) {
+function _pcSet(barcode, prices, meta = {}) {
   const now = Date.now();
+  const scope = meta.scope ?? _pcScope();
+  // BC-23: a slower, OLDER request never replaces a result from a newer one.
+  const prev = _priceCache[barcode];
+  if (prev && prev.scope === scope && meta.issuedAt != null && prev.issuedAt > meta.issuedAt) return;
+  const family = prices.some(p => p && p.source === 'manual');   // BC-23D: family-protected rows
   const entry = {
-    prices, ts: now, barcode,
+    prices, ts: now, barcode, scope, family, familyDenied: !!meta.familyDenied,
+    issuedAt:    meta.issuedAt ?? now,
+    protectedIncomplete: !!meta.protectedIncomplete,
     cachedAt:    new Date(now).toISOString(),
     expiresAt:   new Date(now + PRICE_CACHE_TTL).toISOString(),
     sourceCount: prices.length,
@@ -6915,7 +7054,9 @@ function _pcSet(barcode, prices) {
     hasOverrides:prices.some(p => p.override),
   };
   _priceCache[barcode] = entry;
-  _pcSaveLS(barcode, entry);
+  // BC-23D: family-protected payloads are memory-only (never persisted).
+  if (family) { try { localStorage.removeItem(_pcKey(barcode)); } catch(_) {} }
+  else _pcSaveLS(barcode, entry);
   // Recompute basket totals whenever a barcode is cached/updated
   setTimeout(_updateListTotals, 50);
 }
@@ -6928,31 +7069,52 @@ function _pcInvalidate(barcode) {
 // Returns { prices, ts, fromCache, stale? } or null on total failure.
 // API barcode mode returns: { barcode, prices: [...], source, isStale, ... }
 async function _fetchPricesForBarcode(barcode) {
+  let scope = _pcScope();     // identity scope this request is made for
+  const issuedAt = Date.now();
   const cached = _pcGet(barcode);
   if (cached) return { ...cached, fromCache: true };
   if (!navigator.onLine) {
-    // Offline — return stale entry if any (bypass TTL)
-    const stale = _priceCache[barcode] || _pcLoadLS(barcode);
+    // Offline — return stale entry if any (bypass TTL); family rows only if membership verified
+    const stale = _pcStaleView(_priceCache[barcode]) || _pcStaleView(_pcLoadRawLS(barcode));
     if (stale) return { ...stale, stale: true, fromCache: true };
     return null;
   }
   try {
+    // PROD-AUTH-002: personal/family layers need the verified session; identity
+    // comes from the active Firebase session, sent only as a Bearer header.
+    const uid = sessionUid(auth);
+    // BC-23D: after a confirmed denial the family scope is not requested again
+    // until the next lifecycle checkpoint (bounded; result flagged incomplete).
+    const famGroup = (groupId && membershipState(auth, groupId) !== 'denied') ? groupId : '';
     let url = `/api/prices?barcode=${encodeURIComponent(barcode)}`;
-    if (myId)    url += `&userId=${encodeURIComponent(myId)}`;
-    if (groupId) url += `&groupId=${encodeURIComponent(groupId)}`;
+    if (uid)     url += `&userId=${encodeURIComponent(uid)}`;
+    if (famGroup) url += `&groupId=${encodeURIComponent(famGroup)}`;
     if (_hasLoc()) url += `&lat=${_locLat()}&lng=${_locLng()}&radiusKm=${_nearbyRadius}&includeApproximate=true`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+    const init = { signal: AbortSignal.timeout(12000) };
+    const { response: res, protectedIncomplete, reason } = hasProtectedParams(url)
+      ? await fetchWithProtectedScope({ fetchImpl: fetch, auth,
+          protectedReq: { url, init }, publicReq: { url: stripProtectedParams(url), init } })
+      : { response: await fetch(url, init), protectedIncomplete: false };
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
+    // BC-23: a response for a previous user/group session never reaches this one.
+    if (_pcScope() !== scope) return null;
+    // Access refused: 403 = membership revoked (BC-23D handler), 401 = auth failure (full purge).
+    if (reason === 'forbidden' && famGroup) { _membershipRevoked(); scope = _pcScope(); }
+    else if (protectedAccessDenied(reason)) { _priceCachesPurge(); noteMembershipUnverified(auth, groupId); scope = _pcScope(); }
+    else if (famGroup && manualStatusVerifiesMembership(data)) noteMembershipVerified(auth, groupId);
     if (data.version) window._lastApiVersion = data.version;  // track deployed API build
     // Barcode mode: top-level { prices: [...] }
     const prices = (data.prices || []).filter(p => (p.displayPrice || p.price || 0) > 0);
-    _pcSet(barcode, prices);
-    return { prices, ts: Date.now(), fromCache: false };
+    const incomplete = protectedIncomplete || bodyProtectedIncomplete(data) || (!!groupId && !famGroup);
+    _pcSet(barcode, prices, { scope, issuedAt, protectedIncomplete: incomplete,
+                              familyDenied: !!groupId && (!famGroup || reason === 'forbidden') });
+    if (incomplete) console.warn('[priceCache] personal/family price layers unavailable for', barcode);
+    return { prices, ts: Date.now(), fromCache: false, protectedIncomplete: incomplete };
   } catch(e) {
     console.warn('[priceCache] fetch failed:', barcode, e.message);
-    // Prefer stale cache over empty — never erase valid data
-    const stale = _priceCache[barcode] || _pcLoadLS(barcode);
+    // Prefer stale cache over empty — never erase valid data (family rows only if verified)
+    const stale = _pcStaleView(_priceCache[barcode]) || _pcStaleView(_pcLoadRawLS(barcode));
     if (stale) return { ...stale, stale: true, fromCache: true };
     return null;
   }
@@ -7122,7 +7284,11 @@ async function loadItemPricesInBackground() {
         if (!document.contains(chipArea)) continue;
 
         if (!result?.prices?.length) {
-          if (!alreadyLoaded) chipArea.innerHTML = '';
+          // BC-23D: a previously shown FAMILY price is not kept when no longer served.
+          if (!alreadyLoaded || chipArea.dataset.family === '1') {
+            chipArea.innerHTML = ''; chipArea.dataset.family = '0';
+            delete chipArea.dataset.loaded; delete chipArea.dataset.fingerprint;
+          }
           continue;
         }
 
@@ -7159,6 +7325,7 @@ async function loadItemPricesInBackground() {
           chipArea.dataset.fingerprint = fingerprint;
         }
         chipArea.dataset.loaded = '1';
+        chipArea.dataset.family = prices.some(p => p && p.source === 'manual') ? '1' : '0';   // BC-23D
       } catch(e) {
         // Never erase an existing chip on failure
         if (!alreadyLoaded) {
@@ -7231,6 +7398,7 @@ let _pdFilters      = new Set();
 let _pdPrices       = [];
 let _pdFromCache    = false;
 let _pdBlocked      = null;   // 'no-location' | 'no-cities' | 'request-failed' | null — why there is no completed request
+let _pdProtectedIncomplete = false; // PROD-AUTH-002: personal/family layers requested but not served
 let _pdUnsub        = null;   // Firebase real-time unsub
 let _pdLastUpdateBy = null;   // track who just updated for notification
 let _pdMode         = 'all';  // 'city' | 'radius' | 'all' — recomputed on each open
@@ -7263,13 +7431,23 @@ const PD_CACHE_TTL = 30 * 60 * 1000; // 30 min
 function _pdCacheGet(barcode) {
   const key = _pdCacheKey(barcode);
   const m = _pdCache[key];
-  if (m && Date.now() - m.ts < PD_CACHE_TTL) return m;
+  // PROD-AUTH-002 (BC-23): served only to the identity scope it was fetched for.
+  // BC-23D: family rows reusable only while membership is server-verified.
+  if (m && m.scope === _pcScope() && (!m.family || membershipVerified(auth, groupId)) &&
+      (!m.familyDenied || membershipState(auth, groupId) === 'denied') &&
+      Date.now() - m.ts < PD_CACHE_TTL) return m;
   return null;
 }
 
-function _pdCacheSet(barcode, prices) {
+function _pdCacheSet(barcode, prices, meta = {}) {
   const key = _pdCacheKey(barcode);
-  _pdCache[key] = { prices, ts: Date.now() };
+  const scope = meta.scope ?? _pcScope();
+  // BC-23: a slower, OLDER request never replaces a result from a newer one.
+  const prev = _pdCache[key];
+  if (prev && prev.scope === scope && meta.issuedAt != null && prev.issuedAt > meta.issuedAt) return;
+  _pdCache[key] = { prices, ts: Date.now(), scope, issuedAt: meta.issuedAt ?? Date.now(),
+                    family: prices.some(p => p && p.source === 'manual'), familyDenied: !!meta.familyDenied,
+                    protectedIncomplete: !!meta.protectedIncomplete };
 }
 
 function _pdCacheInvalidate(barcode) {
@@ -7282,22 +7460,37 @@ function _pdCacheInvalidate(barcode) {
 async function _pdFetchPrices(barcode, forceRefresh = false) {
   if (!forceRefresh) {
     const cached = _pdCacheGet(barcode);
-    if (cached) return { prices: cached.prices, ts: cached.ts, fromCache: true };
+    if (cached) return { prices: cached.prices, ts: cached.ts, fromCache: true,
+                         protectedIncomplete: !!cached.protectedIncomplete };
   }
   if (!navigator.onLine) return null;
+  let scope = _pcScope();     // identity scope this request is made for
+  const issuedAt = Date.now();
+  // BC-23D: family scope not requested after a confirmed denial (until next checkpoint).
+  const famGroup = (groupId && membershipState(auth, groupId) !== 'denied') ? groupId : '';
 
   try {
     let prices;
     const { url: reqUrl, isCityMode, blocked } = pdBuildRequestUrl(
       barcode, _pdMode, _selectedLocation, _selectedCities,
-      _radiusExplicitlySet, _nearbyRadius, myId, groupId
+      _radiusExplicitlySet, _nearbyRadius, sessionUid(auth), famGroup
     );
     // Blocked filtered mode (city with no cities, radius with no location):
     // return empty without issuing a national request.
     if (!reqUrl) return { prices: [], ts: Date.now(), fromCache: false, blocked };
-    const res = await fetch(reqUrl, { signal: AbortSignal.timeout(12000) });
+    // PROD-AUTH-002: /api/prices with userId/groupId requires the Bearer ID token.
+    const reqInit = { signal: AbortSignal.timeout(12000) };
+    const { response: res, protectedIncomplete: scopeIncomplete, reason: scopeReason } = (!isCityMode && hasProtectedParams(reqUrl))
+      ? await fetchWithProtectedScope({ fetchImpl: fetch, auth,
+          protectedReq: { url: reqUrl, init: reqInit },
+          publicReq:    { url: stripProtectedParams(reqUrl), init: reqInit } })
+      : { response: await fetch(reqUrl, reqInit), protectedIncomplete: false };
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
+    // Personal/family layers not served (no session, 401/403, backend down, or
+    // server public-only): the result must not be presented as complete.
+    const protectedIncomplete = !isCityMode && (scopeIncomplete || (!!data && data.protectedComplete === false) ||
+                                                (!!groupId && !famGroup));
     prices = pdExtractRows(data, isCityMode)
       .filter(p => (p.displayPrice || p.price || 0) > 0)
       .filter(p => pdRowEligible(p, _pdMode));
@@ -7319,8 +7512,15 @@ async function _pdFetchPrices(barcode, forceRefresh = false) {
       } catch(_) {}
     }
 
-    _pdCacheSet(barcode, prices);
-    return { prices, ts: Date.now(), fromCache: false };
+    // BC-23: a response for a previous user/group session never reaches this one.
+    if (_pcScope() !== scope) return null;
+    // Access refused (removed member / failed auth): drop previously cached protected data.
+    if (scopeReason === 'forbidden' && famGroup) { _membershipRevoked(); scope = _pcScope(); }
+    else if (protectedAccessDenied(scopeReason)) { _priceCachesPurge(); noteMembershipUnverified(auth, groupId); scope = _pcScope(); }
+    else if (famGroup && !isCityMode && manualStatusVerifiesMembership(data)) noteMembershipVerified(auth, groupId);
+    _pdCacheSet(barcode, prices, { scope, issuedAt, protectedIncomplete,
+                                   familyDenied: !isCityMode && !!groupId && (!famGroup || scopeReason === 'forbidden') });
+    return { prices, ts: Date.now(), fromCache: false, protectedIncomplete };
   } catch(e) {
     console.warn('[pdFetch] failed:', barcode, e.message);
     return null;
@@ -7405,6 +7605,7 @@ function _pdRefreshPrices() {
     _pdPrices    = result?.prices || [];
     _pdFromCache = result?.fromCache || false;
     _pdBlocked   = result ? (result.blocked || null) : 'request-failed';
+    _pdProtectedIncomplete = !!result?.protectedIncomplete;
     _renderPriceDetail();
   }).catch(() => { _pdPrices = []; _pdBlocked = 'request-failed'; _renderPriceDetail(); });
 }
@@ -7584,6 +7785,7 @@ window.openPriceDetailModal = async function(barcode, name, qty) {
     _pdPrices    = cached.prices;
     _pdFromCache = true;
     _pdBlocked   = null;
+    _pdProtectedIncomplete = !!cached.protectedIncomplete;   // recorded with the cached result (BC-23)
     _renderPriceDetail();
     // Background refresh — bypass cache so a real network request is made
     _pdFetchPrices(barcode, true).then(result => {
@@ -7591,6 +7793,7 @@ window.openPriceDetailModal = async function(barcode, name, qty) {
         _pdPrices    = result.prices;
         _pdFromCache = false;
         _pdBlocked   = result.blocked || null;
+        _pdProtectedIncomplete = !!result.protectedIncomplete;
         _renderPriceDetail();
       }
     }).catch(() => {});
@@ -7601,6 +7804,7 @@ window.openPriceDetailModal = async function(barcode, name, qty) {
     _pdPrices    = result?.prices || [];
     _pdFromCache = result?.fromCache || false;
     _pdBlocked   = result ? (result.blocked || null) : 'request-failed';
+    _pdProtectedIncomplete = !!result?.protectedIncomplete;
     _renderPriceDetail();
   }
 
@@ -7618,6 +7822,7 @@ window.openPriceDetailModal = async function(barcode, name, qty) {
         if (!result) return;
         _pdPrices = result.prices || [];
         _pdBlocked = result.blocked || null;
+        _pdProtectedIncomplete = !!result.protectedIncomplete;
         if (snap.exists()) {
           const vals = Object.values(snap.val() || {});
           const latest = vals.sort((a,b) => (b.submittedAt||'') > (a.submittedAt||'') ? 1 : -1)[0];
@@ -7668,6 +7873,9 @@ function _renderPriceDetail() {
     ? `<div class="pd-warn-banner">📵 מציג מחירים ממטמון — אין חיבור לרשת</div>` : '';
   const staleBanner    = _pdFromCache && _pcGet(_pdBarcode)?.ts && (Date.now() - _pcGet(_pdBarcode).ts > PRICE_CACHE_TTL * 0.9)
     ? `<div class="pd-warn-banner">⚠ ייתכן שהמחירים אינם עדכניים לחלוטין</div>` : '';
+  // PROD-AUTH-002: personal/family price layers were requested but not served.
+  const protectedBanner = _pdProtectedIncomplete && navigator.onLine
+    ? `<div class="pd-warn-banner pd-protected-incomplete">ℹ מחירים אישיים ומשפחתיים אינם זמינים כרגע — מוצגים מחירים ציבוריים בלבד</div>` : '';
 
   // Defensive de-dup: each Firebase store key should render once
   const _seenKeys = new Set();
@@ -7705,7 +7913,7 @@ function _renderPriceDetail() {
     const scopeMsg = _pdMode === 'city'
       ? 'אין מחירים בערים שנבחרו'
       : `אין מחירים בטווח של ${pdEffR(_radiusExplicitlySet, _nearbyRadius)} ק״מ`;
-    body.innerHTML = updateByBanner + offlineBanner + `
+    body.innerHTML = updateByBanner + offlineBanner + protectedBanner + `
       <div class="pd-empty pd-empty-scope">
         <div class="pe-icon">📍</div>
         <div style="font-size:14px;font-weight:700;margin-bottom:6px">${scopeMsg}</div>
@@ -7717,7 +7925,7 @@ function _renderPriceDetail() {
   }
 
   if (!_pdPricesDeduped.length) {
-    body.innerHTML = updateByBanner + offlineBanner + `
+    body.innerHTML = updateByBanner + offlineBanner + protectedBanner + `
       <div class="pd-empty">
         <div class="pe-icon">🔍</div>
         <div style="font-size:14px;font-weight:700;margin-bottom:6px">אין מחירים זמינים</div>
@@ -7843,7 +8051,7 @@ function _renderPriceDetail() {
   }).join('');
 
   const hasOfficial = filtered.some(p => p.source === 'official' || p.source === 'user_override');
-  body.innerHTML = updateByBanner + offlineBanner + staleBanner + summaryHTML + rowsHTML;
+  body.innerHTML = updateByBanner + offlineBanner + staleBanner + protectedBanner + summaryHTML + rowsHTML;
 }
 
 // ══════════════════════════════════════════════════
@@ -8142,6 +8350,47 @@ window.compareListAtStore = function() {
 let _bcAbort = null;
 let _bcFocusStore = null; // optional store to highlight
 
+// PROD-AUTH-002 (D3): a groupId asks /api/basket-compare for the protected family
+// manual-price layer, which requires the Bearer ID token of a verified member.
+// Without a session, or on 401/403, the public comparison (no groupId) is used.
+async function _basketCompareFetch(payload, signal) {
+  const init = body => ({
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), ...(signal ? { signal } : {}),
+  });
+  if (!payload.groupId) return fetch('/api/basket-compare', init(payload));
+  const { groupId: _omit, ...publicPayload } = payload;
+  // BC-23D: after a confirmed denial, do not request the family scope again (until a checkpoint).
+  if (membershipState(auth, groupId) === 'denied') {
+    const r = await fetch('/api/basket-compare', init(publicPayload));
+    r._protectedIncomplete = true;
+    return r;
+  }
+  const { response, protectedIncomplete, reason } = await fetchWithProtectedScope({
+    fetchImpl: fetch, auth,
+    protectedReq: { url: '/api/basket-compare', init: init(payload) },
+    publicReq:    { url: '/api/basket-compare', init: init(publicPayload) },
+  });
+  // Mark a public-only fallback so the caller never presents it as complete.
+  if (protectedIncomplete) response._protectedIncomplete = true;
+  response._protectedReason = reason || null;
+  response._familyRequested = true;
+  return response;
+}
+
+/** BC-23D: membership evidence from a basket response (call AFTER the stale-session check). */
+function _bcMembership(res, data) {
+  if (!res) return;
+  if (res._protectedReason === 'forbidden') _membershipRevoked({ skipBasket: true });
+  else if (res._familyRequested && manualStatusVerifiesMembership(data)) noteMembershipVerified(auth, groupId);
+}
+
+/** PROD-AUTH-002: fold a client-side public-only fallback into the parsed body. */
+function _bcMarkProtected(res, data) {
+  if (res && res._protectedIncomplete && data && typeof data === 'object') data.protectedComplete = false;
+  return data;
+}
+
 window.openBasketCompare = async function(focusStore = null) {
   _bcFocusStore = focusStore || null;
   const overlay = document.getElementById('bc-overlay');
@@ -8192,15 +8441,13 @@ window.openBasketCompare = async function(focusStore = null) {
     if (_bcAbort) _bcAbort.abort();
     const ctrl = new AbortController();
     _bcAbort   = ctrl;
-    const res  = await fetch('/api/basket-compare', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify(payload),
-      signal:  ctrl.signal,
-    });
+    const scope = protectedCacheScope(auth, groupId);
+    const res  = await _basketCompareFetch(payload, ctrl.signal);
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
+    const data = _bcMarkProtected(res, await res.json());
+    if (protectedCacheScope(auth, groupId) !== scope) return;   // BC-23: stale session response
     _bcAbort = null;
+    _bcMembership(res, data);                                    // BC-23D
     _renderBasketCompare(data, payload.items);
   } catch (e) {
     if (e.name === 'AbortError') return;
@@ -8257,10 +8504,13 @@ function _renderBasketCompare(data, requestItems) {
   const hasLoc   = _hasLoc();
   _bcAllResults  = results;
   _bcShownCount  = 0;
-  let html = '';
+  // PROD-AUTH-002: family manual prices were requested but not served.
+  const protectedNote = data.protectedComplete === false
+    ? `<div class="pd-warn-banner bc-protected-incomplete">ℹ מחירים משפחתיים אינם זמינים כרגע — ההשוואה מבוססת על מחירים ציבוריים בלבד</div>` : '';
+  let html = protectedNote;
 
   if (!results.length) {
-    body.innerHTML = `<div class="bc-no-full">
+    body.innerHTML = protectedNote + `<div class="bc-no-full">
       <div class="bc-ns-icon">🔍</div>
       <p>לא מצאנו חנויות עם מחירים${hasLoc ? ' בטווח הזה' : ''}</p>
       <small>ייתכן שהמחירים טרם סונכרנו לאזור שלך</small>
@@ -8424,11 +8674,11 @@ window._bcSearchAll = async function() {
   if (body) body.innerHTML = `<div class="bc-loading"><div class="spin"></div><p>משווה בכל הארץ...</p></div>`;
   if (sub)  sub.textContent = 'ללא סינון מיקום';
   try {
-    const res  = await fetch('/api/basket-compare', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
+    const scope = protectedCacheScope(auth, groupId);
+    const res  = await _basketCompareFetch(payload);
+    const data = _bcMarkProtected(res, await res.json());
+    if (protectedCacheScope(auth, groupId) !== scope) return;   // BC-23: stale session response
+    _bcMembership(res, data);                                    // BC-23D
     _renderBasketCompare(data, payload.items);
   } catch (e) {
     if (body) body.innerHTML = `<div style="text-align:center;padding:30px">

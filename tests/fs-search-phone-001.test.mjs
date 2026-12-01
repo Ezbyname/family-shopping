@@ -19,6 +19,8 @@ import { readFileSync } from 'fs';
 import { pathToFileURL } from 'url';
 
 const pd  = await import(process.env.PD_MODULE ? pathToFileURL(process.env.PD_MODULE).href : '../js/pd-location.js');
+// PROD-AUTH-002: _pdFetchPrices now depends on js/api-auth.js + the Firebase auth session.
+globalThis.__apiAuth = await import('../js/api-auth.js');
 const app = readFileSync(process.env.APP_JS || new URL('../app.js', import.meta.url), 'utf8');
 
 let pass = 0, fail = 0;
@@ -86,10 +88,18 @@ function makeSheet({ barcode, name, mode, location = null, cities = [], route })
             pdFallbackRows, pdEmptyStateKind, pdCacheKey: pdCKFn, pdEffectiveRadius: pdEffR } = pd;
     let _selectedLocation = ${JSON.stringify(location)}, _selectedCities = ${JSON.stringify(cities)};
     let _radiusExplicitlySet = false, _nearbyRadius = 3;
+    let _pdProtectedIncomplete = false; // PROD-AUTH-002 state used by _renderPriceDetail
     let _pdPrices = [], _pdFromCache = false, _pdBlocked = null, _pdGpsState = 'idle', _pdGpsError = null;
     let _pdMode = ${JSON.stringify(mode)}, _pdLastUpdateBy = null, _pdFilters = new Set(), _pdSort = 'cheapest', _pdQty = 1;
     const _pdBarcode = ${JSON.stringify(barcode)}, _pdName = ${JSON.stringify(name)};
     const myId = 'u1', groupId = 'g1', PRICE_CACHE_TTL = 0, CHAIN_META = {};
+    const { fetchWithProtectedScope, stripProtectedParams, hasProtectedParams, sessionUid,
+            protectedCacheScope, protectedAccessDenied, membershipState, membershipVerified,
+            noteMembershipVerified, noteMembershipUnverified, manualStatusVerifiesMembership } = globalThis.__apiAuth;
+    const auth = { currentUser: { uid: myId, getIdToken: async () => 'test-id-token-000000000000' } };
+    // PROD-AUTH-002 (BC-23): pd cache entries are identity-scoped; real _pcScope, purge not exercised here.
+    ${extractFn('_pcScope')}
+    const _priceCachesPurge = () => {}, _membershipRevoked = () => {};   // BC-23D handlers not exercised here
     const _pcGet = () => null, esc = s => String(s), _jsAttr = s => JSON.stringify(s);
     const _syncPdLocationUI = () => {}, _pdGpsErrorHtml = () => '';
     const sourceBadge = () => '', storeRowTitle = p => p.storeName, storeAddressLine = () => '',

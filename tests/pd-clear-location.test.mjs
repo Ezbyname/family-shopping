@@ -8,6 +8,9 @@
 // from app.js into one shared scope (same pattern as pd-gps-feedback / pd-no-location).
 import { readFileSync } from 'fs';
 import * as pd from '../js/pd-location.js';
+// PROD-AUTH-002: _pdFetchPrices now depends on js/api-auth.js + the Firebase auth session.
+globalThis.__apiAuth = await import('../js/api-auth.js');
+
 
 let pass = 0, fail = 0;
 async function test(name, fn) {
@@ -72,10 +75,18 @@ function makeApp({ location = MANUAL, mode = 'radius', sheetOpen = true, cities 
     'pdShouldUseFallback', 'pdNameFallbackUrl', `
     let _selectedLocation = init.location, _selectedCities = init.cities, _recentLocations = init.recents;
     let _nearbyMode = true, _nearbyRadius = 10, _radiusExplicitlySet = true;
+    let _pdProtectedIncomplete = false; // PROD-AUTH-002 state used by _renderPriceDetail
     let _pdPrices = [], _pdFromCache = false, _pdBlocked = null, _pdLastUpdateBy = null;
     let _pdGpsState = init.gpsState, _pdGpsError = init.gpsError, _pdMode = init.mode;
     const _pdBarcode = '${BARCODE}', _pdName = 'חלב', PRICE_CACHE_TTL = 0, lastSearchQuery = init.query;
+    const { fetchWithProtectedScope, stripProtectedParams, hasProtectedParams, sessionUid,
+            protectedCacheScope, protectedAccessDenied, membershipState, membershipVerified,
+            noteMembershipVerified, noteMembershipUnverified, manualStatusVerifiesMembership } = globalThis.__apiAuth;
+    const auth = { currentUser: null };   // signed out (myId = null)
     const myId = null, groupId = null, _pcGet = () => null, esc = s => s, _jsAttr = s => JSON.stringify(s);
+    // PROD-AUTH-002 (BC-23): pd cache entries are identity-scoped; real _pcScope, purge not exercised here.
+    ${extractFn('_pcScope')}
+    const _priceCachesPurge = () => {}, _membershipRevoked = () => {};   // BC-23D handlers not exercised here
     const _hasLoc = () => Boolean(_nearbyMode && _selectedLocation?.lat);
     const _pdHasLoc = () => pdHasLocFn(_selectedLocation);
     const _renderRecentLocOpts = () => {};
@@ -97,7 +108,7 @@ function makeApp({ location = MANUAL, mode = 'radius', sheetOpen = true, cities 
     ${extractWindowFn('clearLocation')}
     ${extractWindowFn('deleteRecentLocation')}
     // Seed: a national ("all") cache entry for the same barcode — must never leak into the radius tab.
-    _pdCache['pd_${BARCODE}_all'] = { prices: init.national, ts: Date.now() };
+    _pdCache['pd_${BARCODE}_all'] = { prices: init.national, ts: Date.now(), scope: _pcScope() };
     return {
       syncPd: _syncPdLocationUI,
       state: () => ({ loc: _selectedLocation, cities: _selectedCities, recents: _recentLocations, nearbyMode: _nearbyMode,
