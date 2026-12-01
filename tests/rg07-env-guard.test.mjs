@@ -44,6 +44,11 @@ await t('GUARD-06 Production never runs on the test project; test project never 
   assert.equal(firebaseEnvCheck(production({ FIREBASE_PROJECT_ID: A, FIREBASE_DATABASE_URL: db(A), FIREBASE_CLIENT_EMAIL: sa(A) })).reason, 'production_requires_production_project');
   assert.equal(firebaseEnvCheck(production({ FIREBASE_PROJECT_ID: 'some-other-proj', FIREBASE_DATABASE_URL: db('some-other-proj'), FIREBASE_CLIENT_EMAIL: sa('some-other-proj') })).ok, false);
 });
+await t('GUARD-08 missing / other branch identifier with the test project → rejected; development allowed', () => {
+  for (const ref of [undefined, '', 'main', 'rg07-isolated-x', 'fix/prod-auth-002-authorization'])
+    assert.equal(firebaseEnvCheck(isoPreview({ VERCEL_GIT_COMMIT_REF: ref })).reason, 'test_project_requires_isolated_preview_branch', String(ref));
+  assert.equal(firebaseEnvCheck(isoPreview({ VERCEL_ENV: 'development', VERCEL_GIT_COMMIT_REF: undefined })).ok, true);
+});
 await t('GUARD-07 outside Vercel (local tests) only presence is required — behaviour unchanged', () => {
   assert.equal(firebaseEnvCheck({ FIREBASE_PROJECT_ID: 'x', FIREBASE_DATABASE_URL: 'https://sec-test-db.invalid' }).ok, true);
   assert.equal(firebaseEnvCheck({}).ok, false);
@@ -64,6 +69,7 @@ const BAD = {
   inheritedProduction: isoPreview({ FIREBASE_PROJECT_ID: P, FIREBASE_DATABASE_URL: db(P), FIREBASE_CLIENT_EMAIL: sa(P) }),
   mixedDb: isoPreview({ FIREBASE_DATABASE_URL: db(P) }),
   wrongEndpoint: isoPreview({ FIREBASE_DATABASE_URL: 'https://evil.example' }),
+  missingBranchId: isoPreview({ VERCEL_GIT_COMMIT_REF: undefined }),
 };
 for (const [name, env] of Object.entries(BAD)) {
   await t(`GUARD-E2E ${name}: prices / basket / health / token / verifier fail closed with zero network`, async () => {

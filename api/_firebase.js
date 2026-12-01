@@ -35,6 +35,11 @@ export function firebaseEnvCheck(env = process.env) {
   if (env.VERCEL_ENV !== 'production' && env.VERCEL_GIT_COMMIT_REF === ISOLATED_PREVIEW_BRANCH && projectId !== ISOLATED_TEST_PROJECT)
     return { ok: false, reason: 'isolated_preview_requires_test_project' };
   if (env.VERCEL_ENV === 'production' && projectId === ISOLATED_TEST_PROJECT) return { ok: false, reason: 'production_requires_production_project' };
+  // The isolated test project is valid ONLY for local development or the isolated Preview branch.
+  // A missing/other branch identifier cannot prove isolation → reject.
+  if (projectId === ISOLATED_TEST_PROJECT && env.VERCEL_ENV !== 'development' &&
+      !(env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === ISOLATED_PREVIEW_BRANCH))
+    return { ok: false, reason: 'test_project_requires_isolated_preview_branch' };
   return { ok: true, projectId, enforced: true };
 }
 let _envWarned = false;
