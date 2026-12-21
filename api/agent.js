@@ -10,35 +10,24 @@
 import { restGet, restGetPrivileged, getAdminToken, getDbUrl, setCors } from './_firebase.js';
 import { resolveServerKey }                                              from './_agent-auth.js';
 
-async function restPost(dbUrl, path, data, ms = 8_000) {
+async function restWrite(dbUrl, method, path, data, ms = 8_000) {
   const token = await getAdminToken();
   if (!token) throw new Error('No admin token');
-  const url = `${dbUrl.replace(/\/$/, '')}/${path}.json?access_token=${encodeURIComponent(token)}`;
+  const url = `${dbUrl.replace(/\/$/, '')}/${path}.json`;
   const r = await fetch(url, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`,
+    },
     body:    JSON.stringify(data),
     signal:  AbortSignal.timeout(ms),
   });
   if (!r.ok) {
     let body = '';
     try { body = await r.text(); } catch (_) {}
-    throw new Error(`REST POST ${r.status} path=${path} fb=${body.slice(0, 300)}`);
+    throw new Error(`REST ${method} ${r.status} path=${path} fb=${body.slice(0, 300)}`);
   }
-  return await r.json(); // { name: "-Nxxx" }
-}
-
-async function restPatch(dbUrl, path, data, ms = 8_000) {
-  const token = await getAdminToken();
-  if (!token) throw new Error('No admin token');
-  const url = `${dbUrl.replace(/\/$/, '')}/${path}.json?access_token=${encodeURIComponent(token)}`;
-  const r = await fetch(url, {
-    method:  'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body:    JSON.stringify(data),
-    signal:  AbortSignal.timeout(ms),
-  });
-  if (!r.ok) throw new Error(`REST PATCH ${r.status}`);
   return await r.json();
 }
 
@@ -183,7 +172,7 @@ export default async function handler(req, res) {
         addedAt:            now,
         ts:                 now,
       };
-      const result = await restPost(dbUrl, `groups/${groupId}/items`, item);
+      const result = await restWrite(dbUrl, 'POST', `groups/${groupId}/items`, item);
       const itemId = result?.name;
       if (!itemId) throw new Error('No item ID returned');
       return res.status(201).json({ ok: true, itemId, item: itemToPublic(itemId, item) });
@@ -216,7 +205,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      await restPatch(dbUrl, `groups/${groupId}/items/${itemId}`, { bought });
+      await restWrite(dbUrl, 'PATCH', `groups/${groupId}/items/${itemId}`, { bought });
       return res.status(200).json({ ok: true, itemId, item: itemToPublic(itemId, { ...existing, bought }) });
     } catch (e) {
       console.error('[agent] patch write', e.message);

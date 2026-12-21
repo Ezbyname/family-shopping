@@ -225,8 +225,8 @@ export function haversine(lat1, lng1, lat2, lng2) {
 /** Set permissive CORS headers. */
 export const cors = (res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
 };
 /** Alias for cors() — used by older API modules. */
 export const setCors = cors;
