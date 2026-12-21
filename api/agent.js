@@ -11,18 +11,18 @@ import { restGet, restGetPrivileged, getAdminToken, getDbUrl, setCors } from './
 import { resolveServerKey }                                              from './_agent-auth.js';
 
 async function restWrite(dbUrl, method, path, data, ms = 8_000) {
-  const token = await getAdminToken();
-  if (!token) throw new Error('No admin token');
-  const url = `${dbUrl.replace(/\/$/, '')}/${path}.json`;
-  const r = await fetch(url, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`,
-    },
-    body:    JSON.stringify(data),
-    signal:  AbortSignal.timeout(ms),
-  });
+  const secret = process.env.FIREBASE_DATABASE_SECRET;
+  let url, headers;
+  if (secret) {
+    url     = `${dbUrl.replace(/\/$/, '')}/${path}.json?auth=${encodeURIComponent(secret)}`;
+    headers = { 'Content-Type': 'application/json' };
+  } else {
+    const token = await getAdminToken();
+    if (!token) throw new Error('No admin token and no DB secret');
+    url     = `${dbUrl.replace(/\/$/, '')}/${path}.json`;
+    headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` };
+  }
+  const r = await fetch(url, { method, headers, body: JSON.stringify(data), signal: AbortSignal.timeout(ms) });
   if (!r.ok) {
     let body = '';
     try { body = await r.text(); } catch (_) {}
