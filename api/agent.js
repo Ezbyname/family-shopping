@@ -7,8 +7,8 @@
 //
 // Auth: Authorization: Bearer <AGENT_API_KEY>
 
-import { restGet, getAdminToken, getDbUrl, setCors } from './_firebase.js';
-import { checkAgentAuth }                            from './_agent-auth.js';
+import { restGet, restGetPrivileged, getAdminToken, getDbUrl, setCors } from './_firebase.js';
+import { resolveServerKey }                                              from './_agent-auth.js';
 
 async function restPost(dbUrl, path, data, ms = 8_000) {
   const token = await getAdminToken();
@@ -38,6 +38,20 @@ async function restPatch(dbUrl, path, data, ms = 8_000) {
   return await r.json();
 }
 
+async function lookupPersonalToken(dbUrl, token) {
+  try {
+    const data = await restGetPrivileged(dbUrl, ['agentTokens', token], 4_000);
+    return data?.uid || null;
+  } catch { return null; }
+}
+
+async function isGroupMember(dbUrl, groupId, uid) {
+  try {
+    const data = await restGetPrivileged(dbUrl, ['groups', groupId, 'members', uid], 3_000);
+    return data !== null;
+  } catch { return false; }
+}
+
 function itemToPublic(id, v) {
   return {
     id,
@@ -54,16 +68,30 @@ function itemToPublic(id, v) {
 export default async function handler(req, res) {
   setCors(res);
   if (req.method === 'OPTIONS') return res.status(200).end();
-  const auth = checkAgentAuth(req, res);
-  if (!auth) return;
-
   const dbUrl = getDbUrl();
   if (!dbUrl) return res.status(503).json({ error: 'Database not available' });
+
+  // Auth: try server keys first (env var, no DB), then personal Firebase token
+  const header = req.headers['authorization'] || '';
+  const token  = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return res.status(401).json({ error: 'Unauthorized' });
+
+  const serverAuth = resolveServerKey(token);
+  let callerName = serverAuth?.name ?? null;   // set for server keys
+  let callerUid  = null;                       // set for personal tokens
+
+  if (!serverAuth) {
+    callerUid = await lookupPersonalToken(dbUrl, token);
+    if (!callerUid) return res.status(401).json({ error: 'Unauthorized' });
+  }
 
   // ── GET — list items ──────────────────────────────────────────────────────
   if (req.method === 'GET') {
     const { groupId } = req.query;
     if (!groupId) return res.status(400).json({ error: 'groupId is required' });
+
+    if (callerUid && !await isGroupMember(dbUrl, groupId, callerUid))
+      return res.status(403).json({ error: 'Not a member of this group' });
 
     try {
       const rawItems = await restGet(dbUrl, `groups/${groupId}/items`, 6_000);
@@ -93,8 +121,11 @@ export default async function handler(req, res) {
     catch (_) { return res.status(400).json({ error: 'Invalid JSON' }); }
 
     const { groupId, name, qty } = body || {};
-    const addedBy = body?.addedBy || auth.name;
+    const addedBy = body?.addedBy || callerName || 'agent';
     if (!groupId) return res.status(400).json({ error: 'groupId is required' });
+
+    if (callerUid && !await isGroupMember(dbUrl, groupId, callerUid))
+      return res.status(403).json({ error: 'Not a member of this group' });
 
     const cleanName = String(name || '').trim().substring(0, 200);
     if (!cleanName) return res.status(400).json({ error: 'name is required' });
@@ -134,6 +165,9 @@ export default async function handler(req, res) {
     const { groupId, itemId, bought } = body || {};
     if (!groupId || !itemId) return res.status(400).json({ error: 'groupId and itemId are required' });
     if (typeof bought !== 'boolean') return res.status(400).json({ error: 'bought must be a boolean' });
+
+    if (callerUid && !await isGroupMember(dbUrl, groupId, callerUid))
+      return res.status(403).json({ error: 'Not a member of this group' });
 
     let existing;
     try {

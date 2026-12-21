@@ -130,6 +130,22 @@
       }
     },
 
+    // ── Personal agent tokens ──────────────────────────────────────────────────
+    // userAgentTokens/{uid}: user reads/writes their own token metadata (not the secret)
+    // agentTokens/{token}: server-only lookup; client may write/delete only their own entry
+    "userAgentTokens": {
+      "$uid": {
+        ".read":  "auth !== null && auth.uid === $uid",
+        ".write": "auth !== null && auth.uid === $uid"
+      }
+    },
+    "agentTokens": {
+      "$token": {
+        ".read": false,
+        ".write": "auth !== null && $token.matches(/^[0-9a-f]{64}$/) && (!data.exists() || data.child('uid').val() === auth.uid) && (!newData.exists() || newData.child('uid').val() === auth.uid)"
+      }
+    },
+
     // ── Deny everything else ──────────────────────────────────────────────────
     "$other": { ".read": false, ".write": false }
   }

@@ -5538,6 +5538,7 @@ let _gsSwipeStartY = 0, _gsSwipeActive = false;
 window.openGroupSheet = function() {
   _renderGroupSheet();
   _renderVersionFooter();
+  loadAgentToken();
   document.getElementById('gs-overlay').classList.add('show');
   const sheet = document.getElementById('gs-sheet');
   sheet.classList.add('show');
@@ -9043,4 +9044,88 @@ window.executeImport = async function() {
   if (bought)  parts.push('✅ ' + bought);
   if (removed) parts.push('🗑 ' + removed);
   toast(parts.length ? '📋 יובאו: ' + parts.join(' · ') : '⚠️ לא בוצעו פעולות');
+};
+
+// ── Agent token management ────────────────────────────────────────────────────
+let _agentTokenData = null;
+
+window.loadAgentToken = async function() {
+  const uid = auth.currentUser?.uid;
+  const statusEl = document.getElementById('agent-token-status');
+  if (!uid || !statusEl) return;
+  statusEl.textContent = 'טוען…';
+  try {
+    const snap = await get(ref(db, `userAgentTokens/${uid}`));
+    _agentTokenData = snap.exists() ? snap.val() : null;
+  } catch(_) { _agentTokenData = null; }
+  _renderAgentTokenUI();
+};
+
+function _renderAgentTokenUI() {
+  const statusEl  = document.getElementById('agent-token-status');
+  const copyBtn   = document.getElementById('agent-copy-btn');
+  const revokeBtn = document.getElementById('agent-revoke-btn');
+  const btnLbl    = document.getElementById('agent-btn-lbl');
+  if (!statusEl) return;
+  if (_agentTokenData?.token) {
+    const t = _agentTokenData.token;
+    statusEl.textContent = 'מפתח פעיל: ' + t.slice(0,8) + '…' + t.slice(-4);
+    statusEl.style.color = 'var(--accent, #2a7)';
+    if (copyBtn)   copyBtn.style.display   = '';
+    if (revokeBtn) revokeBtn.style.display = '';
+    if (btnLbl)    btnLbl.textContent      = 'חדש מפתח';
+  } else {
+    statusEl.textContent = 'אין מפתח — הסוכן לא מחובר';
+    statusEl.style.color = 'var(--muted)';
+    if (copyBtn)   copyBtn.style.display   = 'none';
+    if (revokeBtn) revokeBtn.style.display = 'none';
+    if (btnLbl)    btnLbl.textContent      = 'צור מפתח חיבור';
+  }
+}
+
+window.generateAgentToken = async function() {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return toast('יש להתחבר קודם');
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)))
+    .map(b => b.toString(16).padStart(2,'0')).join('');
+  const updates = {};
+  updates[`userAgentTokens/${uid}`]  = { token, createdAt: Date.now() };
+  updates[`agentTokens/${token}`]    = { uid };
+  if (_agentTokenData?.token)
+    updates[`agentTokens/${_agentTokenData.token}`] = null;
+  try {
+    await update(ref(db), updates);
+    _agentTokenData = { token, createdAt: Date.now() };
+    _renderAgentTokenUI();
+    toast('✅ מפתח נוצר — העתק אותו לסוכן');
+  } catch(e) { toast('❌ שגיאה: ' + e.message); }
+};
+
+window.revokeAgentToken = async function() {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !_agentTokenData?.token) return;
+  if (!confirm('לבטל את המפתח? הסוכן לא יוכל עוד לגשת לרשימות.')) return;
+  const updates = {};
+  updates[`userAgentTokens/${uid}`]              = null;
+  updates[`agentTokens/${_agentTokenData.token}`] = null;
+  try {
+    await update(ref(db), updates);
+    _agentTokenData = null;
+    _renderAgentTokenUI();
+    toast('🗑️ מפתח בוטל');
+  } catch(e) { toast('❌ שגיאה: ' + e.message); }
+};
+
+window.copyAgentSetup = async function() {
+  if (!_agentTokenData?.token) return;
+  const endpoint = window.location.origin + '/api/agent';
+  const text = [
+    'Endpoint: ' + endpoint,
+    'Group ID: ' + (groupId || ''),
+    'API Key:  ' + _agentTokenData.token,
+  ].join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('📋 פרטי החיבור הועתקו');
+  } catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
 };
