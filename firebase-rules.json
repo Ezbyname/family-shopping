@@ -68,9 +68,11 @@
             "invite": { ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())" }
           }
         },
-        // Shopping-list items and every other group child: members only.
+        // Shopping-list items and every other group child: members or project service accounts.
+        // Service-account writes (agent API) carry auth.token.email ending in
+        // @family-shopping-list-7ad33.iam.gserviceaccount.com but are never group members.
         "$other": {
-          ".write": "auth !== null && root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+          ".write": "auth !== null && (root.child('groups').child($groupId).child('members').hasChild(auth.uid) || (auth.token.email != null && auth.token.email.matches(/^[^@]+@family-shopping-list-7ad33\\.iam\\.gserviceaccount\\.com$/)))"
         }
       }
     },
