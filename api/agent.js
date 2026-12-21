@@ -1,15 +1,42 @@
-// api/agent.js — v2.0.0
-// Unified agent endpoint. Real Firebase schema: groups/{groupId}/items/{itemId}
-// No listId — each group has one shopping list.
+// api/agent.js — v2.1.0
+// All Firebase I/O via REST (avoids Admin SDK WebSocket hang on Vercel).
 //
-// GET   /api/agent?groupId=X          → list all items in group
+// GET   /api/agent?groupId=X          → list all items
 // POST  /api/agent                     → add item  { groupId, name, qty? }
-// PATCH /api/agent                     → mark bought/unbought { groupId, itemId, bought }
+// PATCH /api/agent                     → mark bought { groupId, itemId, bought }
 //
 // Auth: Authorization: Bearer <AGENT_API_KEY>
 
-import { getDB, restGet, getDbUrl, setCors } from './_firebase.js';
-import { checkAgentAuth }                    from './_agent-auth.js';
+import { restGet, getAdminToken, getDbUrl, setCors } from './_firebase.js';
+import { checkAgentAuth }                            from './_agent-auth.js';
+
+async function restPost(dbUrl, path, data, ms = 8_000) {
+  const token = await getAdminToken();
+  if (!token) throw new Error('No admin token');
+  const url = `${dbUrl.replace(/\/$/, '')}/${path}.json?access_token=${encodeURIComponent(token)}`;
+  const r = await fetch(url, {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body:    JSON.stringify(data),
+    signal:  AbortSignal.timeout(ms),
+  });
+  if (!r.ok) throw new Error(`REST POST ${r.status}`);
+  return await r.json(); // { name: "-Nxxx" }
+}
+
+async function restPatch(dbUrl, path, data, ms = 8_000) {
+  const token = await getAdminToken();
+  if (!token) throw new Error('No admin token');
+  const url = `${dbUrl.replace(/\/$/, '')}/${path}.json?access_token=${encodeURIComponent(token)}`;
+  const r = await fetch(url, {
+    method:  'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body:    JSON.stringify(data),
+    signal:  AbortSignal.timeout(ms),
+  });
+  if (!r.ok) throw new Error(`REST PATCH ${r.status}`);
+  return await r.json();
+}
 
 function itemToPublic(id, v) {
   return {
@@ -73,12 +100,8 @@ export default async function handler(req, res) {
     const cleanQty = (qty != null && !isNaN(Number(qty)) && Number(qty) > 0)
       ? Math.round(Number(qty)) : 1;
 
-    const db = await getDB();
-    if (!db) return res.status(503).json({ error: 'Database write unavailable' });
-
     try {
-      const itemRef = db.ref(`groups/${groupId}/items`).push();
-      const now = Date.now();
+      const now  = Date.now();
       const item = {
         name:               cleanName,
         qty:                cleanQty,
@@ -90,8 +113,10 @@ export default async function handler(req, res) {
         addedAt:            now,
         ts:                 now,
       };
-      await itemRef.set(item);
-      return res.status(201).json({ ok: true, itemId: itemRef.key, item: itemToPublic(itemRef.key, item) });
+      const result = await restPost(dbUrl, `groups/${groupId}/items`, item);
+      const itemId = result?.name;
+      if (!itemId) throw new Error('No item ID returned');
+      return res.status(201).json({ ok: true, itemId, item: itemToPublic(itemId, item) });
     } catch (e) {
       console.error('[agent] add', e.message);
       return res.status(500).json({ error: 'Failed to add item' });
@@ -117,11 +142,8 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: 'Failed to verify item' });
     }
 
-    const db = await getDB();
-    if (!db) return res.status(503).json({ error: 'Database write unavailable' });
-
     try {
-      await db.ref(`groups/${groupId}/items/${itemId}`).update({ bought });
+      await restPatch(dbUrl, `groups/${groupId}/items/${itemId}`, { bought });
       return res.status(200).json({ ok: true, itemId, item: itemToPublic(itemId, { ...existing, bought }) });
     } catch (e) {
       console.error('[agent] patch write', e.message);
