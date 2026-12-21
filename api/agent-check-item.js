@@ -42,7 +42,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok:   true,
       itemId,
-      item: { id: itemId, name: existing.name ?? '', checked, addedAt: existing.addedAt ?? null, addedBy: existing.addedBy ?? null },
+      item: { id: itemId, name: existing.name ?? '', checked, quantity: existing.quantity ?? 1, unit: existing.unit ?? 'יחידות', addedAt: existing.addedAt ?? null, addedBy: existing.addedBy ?? null },
     });
   } catch (e) {
     console.error('[agent-check-item] write:', e.message);

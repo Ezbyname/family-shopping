@@ -25,10 +25,12 @@ export default async function handler(req, res) {
     const rawItems = list.items && typeof list.items === 'object' ? list.items : {};
     const items = Object.entries(rawItems).map(([id, v]) => ({
       id,
-      name:     v?.name    ?? '',
-      checked:  v?.checked ?? false,
-      addedAt:  v?.addedAt ?? null,
-      addedBy:  v?.addedBy ?? null,
+      name:     v?.name     ?? '',
+      checked:  v?.checked  ?? false,
+      quantity: v?.quantity ?? 1,
+      unit:     v?.unit     ?? 'יחידות',
+      addedAt:  v?.addedAt  ?? null,
+      addedBy:  v?.addedBy  ?? null,
     })).sort((a, b) => (a.addedAt ?? 0) - (b.addedAt ?? 0));
 
     return res.status(200).json({
