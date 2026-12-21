@@ -54,7 +54,8 @@ function itemToPublic(id, v) {
 export default async function handler(req, res) {
   setCors(res);
   if (req.method === 'OPTIONS') return res.status(200).end();
-  if (!checkAgentAuth(req, res)) return;
+  const auth = checkAgentAuth(req, res);
+  if (!auth) return;
 
   const dbUrl = getDbUrl();
   if (!dbUrl) return res.status(503).json({ error: 'Database not available' });
@@ -91,7 +92,8 @@ export default async function handler(req, res) {
     try { body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body; }
     catch (_) { return res.status(400).json({ error: 'Invalid JSON' }); }
 
-    const { groupId, name, qty, addedBy } = body || {};
+    const { groupId, name, qty } = body || {};
+    const addedBy = body?.addedBy || auth.name;
     if (!groupId) return res.status(400).json({ error: 'groupId is required' });
 
     const cleanName = String(name || '').trim().substring(0, 200);
