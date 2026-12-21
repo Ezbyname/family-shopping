@@ -56,8 +56,9 @@ async function isGroupMember(dbUrl, groupId, uid) {
     // Fallback: scan members for uid in any field (handles migrated fake-UID members)
     const all = await restGetPrivileged(dbUrl, ['groups', groupId, 'members'], 5_000);
     if (all && typeof all === 'object') {
-      const found = Object.values(all).some(m => m?.uid === uid || m?.firebaseUid === uid);
-      console.log('[agent] membership fallback', { groupId: groupId?.slice(0,12), uid: uid?.slice(0,8), found, memberCount: Object.keys(all).length });
+      const found = Object.entries(all).some(([k, m]) =>
+        k === uid || m?.id === uid || m?.uid === uid || m?.firebaseUid === uid);
+      console.log('[agent] membership fallback', { groupId: groupId?.slice(0,12), uid: uid?.slice(0,8), found, memberCount: Object.keys(all).length, keys: Object.keys(all).map(k => k.slice(0,8)) });
       return found;
     }
     console.log('[agent] membership miss', { groupId: groupId?.slice(0,12), uid: uid?.slice(0,8) });
