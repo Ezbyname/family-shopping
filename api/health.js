@@ -1,17 +1,44 @@
-// api/health.js — v1.1.0
-// GET /api/health  — lightweight Firebase connectivity probe
-// Returns: { ok, timestamp, timings: { initMs, pingMs, totalMs } }
-//
-// v1.1.0: reads via fetch() REST API (no Admin SDK WebSocket) — fast on Vercel
+// api/health.js — v1.2.0
+// GET /api/health           — lightweight Firebase connectivity probe
+// GET /api/health?coverage=1 — chain coverage diagnostics (merged from coverage.js)
+// (merged to stay within Vercel Hobby 12-function limit)
 
 import { getDbUrl, getAdminToken, restGet, setCors, firebaseEnvCheck } from './_firebase.js';
 
 const INIT_TIMEOUT_MS = 8_000;
 const PING_TIMEOUT_MS = 5_000;
 
+async function coverageHandler(req, res, dbUrl) {
+  try { await getAdminToken(); }
+  catch { return res.status(503).json({ error: 'Auth failed' }); }
+
+  const [summary, chainStatus] = await Promise.all([
+    restGet(dbUrl, 'syncSummary', 6_000).catch(() => null),
+    restGet(dbUrl, 'syncStatus',  6_000).catch(() => null),
+  ]);
+  const chains = chainStatus
+    ? Object.entries(chainStatus).map(([id, v]) => ({
+        id, name: v.chainName || id,
+        lastSyncDate: v.lastSyncDate || null,
+        itemsProcessed: v.itemsProcessed ?? null,
+        storesProcessed: v.storesProcessed ?? null,
+        errors: v.errors ?? 0,
+        ok: !v.errors || v.errors === 0,
+      }))
+    : [];
+  return res.status(200).json({
+    lastSync: summary?.lastSyncDate || null, totalProducts: summary?.totalProducts || null,
+    chainsSucceeded: summary?.chainsSucceeded ?? null, chainsFailed: summary?.chainsFailed ?? null,
+    chains, timestamp: new Date().toISOString(),
+  });
+}
+
 export default async function handler(req, res) {
   setCors(res);
   if (req.method === 'OPTIONS') return res.status(200).end();
+
+  const dbUrl = getDbUrl();
+  if (req.query?.coverage === '1') return coverageHandler(req, res, dbUrl);
 
   const t0 = Date.now();
   const timings = { initMs: null, pingMs: null, totalMs: null };
@@ -20,7 +47,6 @@ export default async function handler(req, res) {
   // RG-07: non-secret environment identity (public project id / guard reason code only).
   const envCheck = firebaseEnvCheck();
   const firebaseEnv = envCheck.ok ? { projectId: envCheck.projectId, enforced: envCheck.enforced } : { rejected: envCheck.reason };
-  const dbUrl = getDbUrl();
   if (!dbUrl) {
     timings.totalMs = Date.now() - t0;
     return res.status(503).json({
