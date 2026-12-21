@@ -116,7 +116,7 @@ export default async function handler(req, res) {
     if (!groupId) return res.status(400).json({ error: 'groupId is required' });
 
     if (callerUid && !await isGroupMember(dbUrl, groupId, callerUid))
-      return res.status(403).json({ error: 'Not a member of this group' });
+      return res.status(403).json({ error: 'Not a member of this group', groupId });
 
     try {
       const rawItems = await restGet(dbUrl, `groups/${groupId}/items`, 6_000);
@@ -150,7 +150,7 @@ export default async function handler(req, res) {
     if (!groupId) return res.status(400).json({ error: 'groupId is required' });
 
     if (callerUid && !await isGroupMember(dbUrl, groupId, callerUid))
-      return res.status(403).json({ error: 'Not a member of this group' });
+      return res.status(403).json({ error: 'Not a member of this group', groupId });
 
     const cleanName = String(name || '').trim().substring(0, 200);
     if (!cleanName) return res.status(400).json({ error: 'name is required' });
@@ -192,7 +192,7 @@ export default async function handler(req, res) {
     if (typeof bought !== 'boolean') return res.status(400).json({ error: 'bought must be a boolean' });
 
     if (callerUid && !await isGroupMember(dbUrl, groupId, callerUid))
-      return res.status(403).json({ error: 'Not a member of this group' });
+      return res.status(403).json({ error: 'Not a member of this group', groupId });
 
     let existing;
     try {
