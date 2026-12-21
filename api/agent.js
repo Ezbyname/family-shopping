@@ -41,8 +41,12 @@ async function restPatch(dbUrl, path, data, ms = 8_000) {
 async function lookupPersonalToken(dbUrl, token) {
   try {
     const data = await restGetPrivileged(dbUrl, ['agentTokens', token], 4_000);
+    console.log(`[agent] tokenLookup tok=${token?.slice(0,8)} data=${JSON.stringify(data)}`);
     return data?.uid || null;
-  } catch { return null; }
+  } catch (e) {
+    console.error(`[agent] tokenLookup error tok=${token?.slice(0,8)} err=${e.message}`);
+    return null;
+  }
 }
 
 async function isGroupMember(dbUrl, groupId, uid) {
