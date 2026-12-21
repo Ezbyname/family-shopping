@@ -1474,6 +1474,75 @@ body.sheet-open{overflow:hidden!important;touch-action:none!important}
 /* Separator */
 .gs-sep{height:1px;background:rgba(255,255,255,.05);margin:4px 0}
 
+/* ══ AGENT TOKEN CARD ══ */
+.agent-card{
+  border-radius:16px;padding:16px;
+  transition:all .2s;
+}
+.agent-card--empty{
+  background:var(--card);
+  border:1.5px dashed var(--border);
+  display:flex;align-items:center;gap:14px;
+}
+.agent-card--active{
+  background:linear-gradient(135deg,rgba(42,187,122,.08) 0%,var(--card) 60%);
+  border:1.5px solid rgba(42,187,122,.25);
+}
+.agent-empty-icon{font-size:28px;flex-shrink:0}
+.agent-empty-body{flex:1;min-width:0}
+.agent-empty-title{font-size:14px;font-weight:700;color:var(--text);margin-bottom:3px}
+.agent-empty-desc{font-size:11px;color:var(--muted);line-height:1.5}
+.agent-create-btn{
+  flex-shrink:0;background:var(--accent);color:#fff;
+  border:none;border-radius:10px;padding:9px 15px;
+  font-size:13px;font-weight:700;cursor:pointer;
+  font-family:'Rubik',sans-serif;white-space:nowrap;
+  transition:opacity .15s;
+}
+.agent-create-btn:active{opacity:.8}
+.agent-top-row{
+  display:flex;align-items:center;justify-content:space-between;
+  margin-bottom:14px;
+}
+.agent-status-pill{
+  display:flex;align-items:center;gap:6px;
+  background:rgba(42,187,122,.12);border:1px solid rgba(42,187,122,.25);
+  border-radius:20px;padding:4px 10px;
+  font-size:11px;font-weight:700;color:var(--green);
+}
+.agent-dot{
+  width:7px;height:7px;border-radius:50%;
+  background:var(--green);box-shadow:0 0 6px var(--green);flex-shrink:0;
+}
+.agent-key-mask{
+  font-size:11px;font-family:monospace;color:var(--muted);
+  letter-spacing:1px;opacity:.7;
+}
+.agent-btn-row{
+  display:flex;gap:8px;margin-bottom:8px;
+}
+.agent-btn-row--secondary{margin-bottom:0}
+.agent-btn{
+  flex:1;border:none;border-radius:11px;padding:11px 10px;
+  font-size:13px;font-weight:700;cursor:pointer;
+  font-family:'Rubik',sans-serif;display:flex;
+  align-items:center;justify-content:center;gap:6px;
+  transition:all .15s;
+}
+.agent-btn--copy{background:var(--accent);color:#fff}
+.agent-btn--copy:active{opacity:.8}
+.agent-btn--share{
+  background:rgba(42,187,122,.12);color:var(--green);
+  border:1.5px solid rgba(42,187,122,.3);
+}
+.agent-btn--share:active{background:rgba(42,187,122,.2)}
+.agent-btn--ghost{
+  background:var(--card2);color:var(--muted);
+  font-size:12px;font-weight:600;padding:9px 10px;
+}
+.agent-btn--ghost:active{background:var(--border)}
+.agent-btn--danger{color:var(--red)!important}
+
 /* ══ PRICE CHIP — shopping list item price preview ══ */
 .price-chip-area{min-height:0;overflow:hidden;display:block}
 .price-chip-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}

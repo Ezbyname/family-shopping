@@ -8455,3 +8455,90 @@ window.executeImport = async function() {
   if (removed) parts.push('🗑 ' + removed);
   toast(parts.length ? '📋 יובאו: ' + parts.join(' · ') : '⚠️ לא בוצעו פעולות');
 };
+
+// ── Agent token management ────────────────────────────────────────────────────
+let _agentTokenData = null;
+
+window.loadAgentToken = async function() {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  try {
+    const snap = await get(ref(db, `userAgentTokens/${uid}`));
+    _agentTokenData = snap.exists() ? snap.val() : null;
+  } catch(_) { _agentTokenData = null; }
+  _renderAgentTokenUI();
+};
+
+function _renderAgentTokenUI() {
+  const noKey  = document.getElementById('agent-no-key');
+  const hasKey = document.getElementById('agent-has-key');
+  if (!noKey || !hasKey) return;
+  if (_agentTokenData?.token) {
+    const t = _agentTokenData.token;
+    noKey.style.display  = 'none';
+    hasKey.style.display = '';
+    const maskEl = document.getElementById('agent-key-mask');
+    if (maskEl) maskEl.textContent = t.slice(0,6) + '••••••••' + t.slice(-4);
+  } else {
+    noKey.style.display  = '';
+    hasKey.style.display = 'none';
+  }
+}
+
+window.generateAgentToken = async function() {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return toast('יש להתחבר קודם');
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)))
+    .map(b => b.toString(16).padStart(2,'0')).join('');
+  const updates = {};
+  updates[`userAgentTokens/${uid}`]  = { token, createdAt: Date.now() };
+  updates[`agentTokens/${token}`]    = { uid };
+  if (_agentTokenData?.token)
+    updates[`agentTokens/${_agentTokenData.token}`] = null;
+  try {
+    await update(ref(db), updates);
+    _agentTokenData = { token, createdAt: Date.now() };
+    _renderAgentTokenUI();
+    toast('✅ מפתח נוצר — העתק אותו לסוכן');
+  } catch(e) { toast('❌ שגיאה: ' + e.message); }
+};
+
+window.revokeAgentToken = async function() {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !_agentTokenData?.token) return;
+  if (!confirm('לבטל את המפתח? הסוכן לא יוכל עוד לגשת לרשימות.')) return;
+  const updates = {};
+  updates[`userAgentTokens/${uid}`]              = null;
+  updates[`agentTokens/${_agentTokenData.token}`] = null;
+  try {
+    await update(ref(db), updates);
+    _agentTokenData = null;
+    _renderAgentTokenUI();
+    toast('🗑️ מפתח בוטל');
+  } catch(e) { toast('❌ שגיאה: ' + e.message); }
+};
+
+window.copyAgentKey = async function() {
+  if (!_agentTokenData?.token) return;
+  try {
+    await navigator.clipboard.writeText(_agentTokenData.token);
+    const btn = document.getElementById('agent-copy-btn');
+    if (btn) { const orig = btn.innerHTML; btn.innerHTML = '✅ הועתק!'; setTimeout(() => { btn.innerHTML = orig; }, 1800); }
+  } catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
+};
+
+window.shareAgentKey = async function() {
+  if (!_agentTokenData?.token) return;
+  const key = _agentTokenData.token;
+  const text = `מפתח Muse לרשימות קניות:\n${key}`;
+  if (navigator.share) {
+    try { await navigator.share({ title: 'מפתח Muse', text }); } catch(_) {}
+  } else {
+    try {
+      await navigator.clipboard.writeText(key);
+      toast('📋 המפתח הועתק');
+    } catch(_) { toast('❌ שיתוף לא זמין — נסה להעתיק'); }
+  }
+};
+
+window.copyAgentSetup = window.copyAgentKey;

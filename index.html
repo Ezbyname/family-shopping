@@ -330,6 +330,45 @@
       <span class="gs-action-lbl">עזוב קבוצה</span>
     </button>
   </div>
+  <div class="gs-sep"></div>
+  <div class="gs-sec-label">סוכן AI · Muse</div>
+
+  <!-- Agent card: no key -->
+  <div id="agent-no-key" style="padding:6px 16px 14px">
+    <div class="agent-card agent-card--empty">
+      <div class="agent-empty-icon">🤖</div>
+      <div class="agent-empty-body">
+        <div class="agent-empty-title">חבר את Muse לרשימות</div>
+        <div class="agent-empty-desc">צור מפתח אישי — Muse יוכל לראות ולעדכן את הרשימה שלך</div>
+      </div>
+      <button class="agent-create-btn" id="agent-gen-btn" onclick="generateAgentToken()">צור מפתח</button>
+    </div>
+  </div>
+
+  <!-- Agent card: key active -->
+  <div id="agent-has-key" style="display:none;padding:6px 16px 14px">
+    <div class="agent-card agent-card--active">
+      <div class="agent-top-row">
+        <div class="agent-status-pill">
+          <span class="agent-dot"></span>
+          <span>פעיל</span>
+        </div>
+        <span class="agent-key-mask" id="agent-key-mask"></span>
+      </div>
+      <div class="agent-btn-row">
+        <button class="agent-btn agent-btn--copy" id="agent-copy-btn" onclick="copyAgentKey()">
+          <span>📋</span> העתק מפתח
+        </button>
+        <button class="agent-btn agent-btn--share" id="agent-share-btn" onclick="shareAgentKey()">
+          <span>↗</span> שתף
+        </button>
+      </div>
+      <div class="agent-btn-row agent-btn-row--secondary">
+        <button class="agent-btn agent-btn--ghost" id="agent-renew-btn" onclick="generateAgentToken()">🔄 חדש מפתח</button>
+        <button class="agent-btn agent-btn--ghost agent-btn--danger" id="agent-revoke-btn" onclick="revokeAgentToken()">🗑 בטל</button>
+      </div>
+    </div>
+  </div>
   <div id="gs-version" onclick="_copyVersionInfo()" title="העתק פרטי גרסה"
     style="text-align:center;padding:10px 16px calc(16px + var(--safe-b));
            font-size:10px;color:var(--muted);cursor:pointer;line-height:1.6">
