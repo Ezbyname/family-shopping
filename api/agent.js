@@ -20,7 +20,11 @@ async function restPost(dbUrl, path, data, ms = 8_000) {
     body:    JSON.stringify(data),
     signal:  AbortSignal.timeout(ms),
   });
-  if (!r.ok) throw new Error(`REST POST ${r.status}`);
+  if (!r.ok) {
+    let body = '';
+    try { body = await r.text(); } catch (_) {}
+    throw new Error(`REST POST ${r.status} path=${path} fb=${body.slice(0, 300)}`);
+  }
   return await r.json(); // { name: "-Nxxx" }
 }
 
