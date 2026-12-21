@@ -37,7 +37,11 @@ export default async function handler(req, res) {
     };
     await itemRef.set(item);
 
-    return res.status(201).json({ ok: true, itemId: itemRef.key, name: cleanName });
+    return res.status(201).json({
+      ok:     true,
+      itemId: itemRef.key,
+      item:   { id: itemRef.key, ...item },
+    });
   } catch (e) {
     console.error('[agent-add-item]', e.message);
     return res.status(500).json({ error: 'Failed to add item' });

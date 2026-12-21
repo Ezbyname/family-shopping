@@ -24,9 +24,10 @@ export default async function handler(req, res) {
   const dbUrl = getDbUrl();
   if (!dbUrl) return res.status(503).json({ error: 'Database not available' });
 
-  // Verify item exists before writing
+  // Read existing item (verify + capture fields for response)
+  let existing;
   try {
-    const existing = await restGet(dbUrl, `lists/${groupId}/${listId}/items/${itemId}`, 5_000);
+    existing = await restGet(dbUrl, `lists/${groupId}/${listId}/items/${itemId}`, 5_000);
     if (!existing) return res.status(404).json({ error: 'Item not found' });
   } catch (e) {
     console.error('[agent-check-item] read:', e.message);
@@ -38,7 +39,11 @@ export default async function handler(req, res) {
 
   try {
     await db.ref(`lists/${groupId}/${listId}/items/${itemId}`).update({ checked });
-    return res.status(200).json({ ok: true, itemId, checked });
+    return res.status(200).json({
+      ok:   true,
+      itemId,
+      item: { id: itemId, name: existing.name ?? '', checked, addedAt: existing.addedAt ?? null, addedBy: existing.addedBy ?? null },
+    });
   } catch (e) {
     console.error('[agent-check-item] write:', e.message);
     return res.status(500).json({ error: 'Failed to update item' });
