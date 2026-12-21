@@ -35,6 +35,7 @@ const ISOLATED_TEST = Object.freeze({
 /** Exact host → environment. No suffix/substring matching. */
 export const HOST_ENV = Object.freeze({
   'family-shopping-one.vercel.app': 'production',
+  'family-shopping-git-main-ezbynames-projects.vercel.app': 'production',
   'family-shopping-git-rg07-isolated-ezbynames-projects.vercel.app': 'isolated-preview',
   'localhost': 'local',
   '127.0.0.1': 'local',
