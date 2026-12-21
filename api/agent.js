@@ -47,9 +47,25 @@ async function lookupPersonalToken(dbUrl, token) {
 
 async function isGroupMember(dbUrl, groupId, uid) {
   try {
-    const data = await restGetPrivileged(dbUrl, ['groups', groupId, 'members', uid], 3_000);
-    return data !== null;
-  } catch { return false; }
+    // Try direct key lookup first (fast path)
+    const direct = await restGetPrivileged(dbUrl, ['groups', groupId, 'members', uid], 3_000);
+    if (direct !== null) {
+      console.log('[agent] membership ok (direct)', { groupId: groupId?.slice(0,12), uid: uid?.slice(0,8) });
+      return true;
+    }
+    // Fallback: scan members for uid in any field (handles migrated fake-UID members)
+    const all = await restGetPrivileged(dbUrl, ['groups', groupId, 'members'], 5_000);
+    if (all && typeof all === 'object') {
+      const found = Object.values(all).some(m => m?.uid === uid || m?.firebaseUid === uid);
+      console.log('[agent] membership fallback', { groupId: groupId?.slice(0,12), uid: uid?.slice(0,8), found, memberCount: Object.keys(all).length });
+      return found;
+    }
+    console.log('[agent] membership miss', { groupId: groupId?.slice(0,12), uid: uid?.slice(0,8) });
+    return false;
+  } catch (e) {
+    console.error('[agent] membership error', { groupId: groupId?.slice(0,12), uid: uid?.slice(0,8), err: e.message });
+    return false;
+  }
 }
 
 function itemToPublic(id, v) {
@@ -83,6 +99,15 @@ export default async function handler(req, res) {
   if (!serverAuth) {
     callerUid = await lookupPersonalToken(dbUrl, token);
     if (!callerUid) return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  // ── GET whoami — diagnostic ───────────────────────────────────────────────
+  if (req.method === 'GET' && req.query.action === 'whoami') {
+    return res.status(200).json({
+      callerType: serverAuth ? 'server' : 'personal',
+      uid: callerUid ? callerUid.slice(0, 8) + '…' : null,
+      name: callerName,
+    });
   }
 
   // ── GET — list items ──────────────────────────────────────────────────────
