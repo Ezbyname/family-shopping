@@ -6,7 +6,7 @@
 const FRESH_TTL      = 5  * 60 * 1000;   // 5 minutes
 const STALE_IF_ERROR = 30 * 60 * 1000;   // 30 minutes
 
-let _CLIENT_TIMEOUT_MS = 26_000;          // overridable by tests only
+let _CLIENT_TIMEOUT_MS = 15_000;          // overridable by tests only
 
 // key -> { data: {status, batches}, fetchedAt }
 const _corpusCache = new Map();

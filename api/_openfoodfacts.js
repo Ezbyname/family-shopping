@@ -9,8 +9,8 @@ const OFF_FIELDS =
 const OFF_IL =
   '&tagtype_0=countries&tag_contains_0=contains&tag_0=israel';
 
-const OFF_UA = 'FamilyShoppingIL/7.0';
-const OFF_TIMEOUT_MS = 7_500;
+const OFF_UA = 'FamilyShoppingIL/7.0 (https://github.com/ezbyname/family-shopping)';
+const OFF_TIMEOUT_MS = 7_000;
 
 // One bounded retry only for upstream HTTP 5xx responses.
 //
@@ -179,15 +179,13 @@ export async function searchOpenFoodFacts({
     },
   ];
 
-  // Sequential intentionally:
-  // preserves deterministic order and avoids OFF request bursts.
-  const batches = [];
-
-  for (const def of strategyDefs) {
-    batches.push(
-      await fetchOffBatch(def.strategy, def.url)
-    );
-  }
+  // Parallel: all three strategies fire at once so the total wall-clock time
+  // is bounded by a single batch timeout, not N × timeout.  This is essential
+  // on Vercel Hobby (hard 10 s function limit) where the old sequential
+  // approach (3 × 7.5 s = 22.5 s) caused reliable timeouts.
+  const batches = await Promise.all(
+    strategyDefs.map(def => fetchOffBatch(def.strategy, def.url))
+  );
 
   return {
     status: classifyOffBatches(batches),
