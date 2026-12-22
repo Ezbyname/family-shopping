@@ -1542,6 +1542,11 @@ body.sheet-open{overflow:hidden!important;touch-action:none!important}
 }
 .agent-btn--ghost:active{background:var(--border)}
 .agent-btn--danger{color:var(--red)!important}
+.agent-btn--guide{
+  background:var(--card2);color:var(--text);
+  border:1.5px solid var(--border);font-size:12px;
+}
+.agent-btn--guide:active{background:var(--border)}
 
 /* ══ PRICE CHIP — shopping list item price preview ══ */
 .price-chip-area{min-height:0;overflow:hidden;display:block}

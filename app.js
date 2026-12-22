@@ -8536,6 +8536,43 @@ window.copyAgentConnectionCode = async function() {
 window.copyAgentKey = window.copyAgentConnectionCode;
 window.copyAgentSetup = window.copyAgentConnectionCode;
 
+window.copyAgentSetupGuide = async function() {
+  const code = _buildConnectionCode();
+  if (!code) return toast('⚠️ חסר מפתח או קבוצה');
+  const endpoint = window.location.origin + '/api/agent';
+  const guide = `חבר אותי לאפליקציית Family shopping כדי שתוכל לנהל עבורי את רשימת הקניות.
+
+פרטי ה־API:
+- כתובת: ${endpoint}
+- אימות: פתח לי מסך הזנה מאובטח ובו הדבק את קוד החיבור: ${code}
+  (פורמט FS1 — כולל Group ID ומפתח אישי בקוד אחד, אין צורך להזין Group ID בנפרד)
+- רשימה אחת לכל קבוצה, אין listId.
+
+הפעולות:
+- קריאת הרשימה: GET /api/agent (ללא groupId — נלקח מקוד החיבור)
+- הוספת פריט: POST /api/agent עם {"name":"חלב","qty":2}
+- סימון כנרכש: PATCH /api/agent עם {"itemId":"<id>","bought":true}
+  (ו־false כדי להחזיר לרשימה)
+- כל פריט חוזר בצורה: {"id":"-Nxxx","name":"חלב","qty":2,"bought":false,"fav":false,"barcode":null,"addedBy":"muse","addedAt":1718000000000}
+- אין שדה יחידות (unit) ואין פעולת מחיקה — סימון כנרכש מוציא פריט מהרשימה.
+
+הוראות חיבור:
+1. פתח לי מסך הזנה מאובטח. אל תבקש ממני להדביק את קוד החיבור בצ׳אט.
+2. הדבק את קוד החיבור לעיל במסך המאובטח.
+3. לאחר האימות, בדוק חיבור בקריאת הרשימה והראה לי מה יש בה.
+4. מעכשיו, כשאבקש "תוסיף X לרשימה" או "מה יש ברשימה", בצע זאת דרך ה־API הזה.
+
+הערות:
+- קוד שגוי → 401; צור קוד חדש בהגדרות הקבוצה באפליקציה, חלק "סוכן AI".
+- שגיאת 403 "Not a member" → קוד חיבור לא תואם לקבוצה הנכונה.`;
+
+  try {
+    await navigator.clipboard.writeText(guide);
+    const btn = document.getElementById('agent-guide-btn');
+    if (btn) { const orig = btn.innerHTML; btn.innerHTML = '✅ הועתק!'; setTimeout(() => { btn.innerHTML = orig; }, 2000); }
+  } catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
+};
+
 window.shareAgentKey = async function() {
   const code = _buildConnectionCode();
   if (!code) return toast('⚠️ חסר מפתח או קבוצה');
