@@ -8537,34 +8537,36 @@ window.copyAgentKey = window.copyAgentConnectionCode;
 window.copyAgentSetup = window.copyAgentConnectionCode;
 
 window.copyAgentSetupGuide = async function() {
-  const code = _buildConnectionCode();
-  if (!code) return toast('⚠️ חסר מפתח או קבוצה');
-  const endpoint = window.location.origin + '/api/agent';
-  const guide = `חבר אותי לאפליקציית Family shopping כדי שתוכל לנהל עבורי את רשימת הקניות.
+  if (!groupId) return toast('⚠️ אין קבוצה פעילה');
+  const origin = window.location.origin;
+  const name   = groupName || 'הקבוצה שלי';
+  const guide =
+`חבר אותי לאפליקציית Family shopping כדי שתוכל לנהל עבורי את רשימת הקניות של הקבוצה "${name}".
 
 פרטי ה־API:
-- כתובת: ${endpoint}
-- אימות: פתח לי מסך הזנה מאובטח ובו הדבק את קוד החיבור: ${code}
-  (פורמט FS1 — כולל Group ID ומפתח אישי בקוד אחד, אין צורך להזין Group ID בנפרד)
+- כתובת: \`${origin}/api/agent\`
+- אימות: קוד חיבור אישי בכותרת \`Authorization: Bearer <code>\`.
+  הקוד בפורמט \`FS1.<groupId>.<key>\` וכבר מכיל את הקבוצה — אל תשאל אותי ל־Group ID בנפרד.
 - רשימה אחת לכל קבוצה, אין listId.
 
-הפעולות:
-- קריאת הרשימה: GET /api/agent (ללא groupId — נלקח מקוד החיבור)
-- הוספת פריט: POST /api/agent עם {"name":"חלב","qty":2}
-- סימון כנרכש: PATCH /api/agent עם {"itemId":"<id>","bought":true}
-  (ו־false כדי להחזיר לרשימה)
-- כל פריט חוזר בצורה: {"id":"-Nxxx","name":"חלב","qty":2,"bought":false,"fav":false,"barcode":null,"addedBy":"muse","addedAt":1718000000000}
+הפעולות (בלי groupId בבקשה — הוא נלקח מהקוד):
+- קריאת הרשימה: \`GET /api/agent\`
+- הוספת פריט: \`POST /api/agent\` עם \`{"name":"חלב","qty":2}\`
+- סימון כנרכש: \`PATCH /api/agent\` עם \`{"itemId":"<id>","bought":true}\`
+  (ו־\`false\` כדי להחזיר לרשימה)
 - אין שדה יחידות (unit) ואין פעולת מחיקה — סימון כנרכש מוציא פריט מהרשימה.
 
-הוראות חיבור:
-1. פתח לי מסך הזנה מאובטח. אל תבקש ממני להדביק את קוד החיבור בצ׳אט.
-2. הדבק את קוד החיבור לעיל במסך המאובטח.
-3. לאחר האימות, בדוק חיבור בקריאת הרשימה והראה לי מה יש בה.
-4. מעכשיו, כשאבקש "תוסיף X לרשימה" או "מה יש ברשימה", בצע זאת דרך ה־API הזה.
+איך להתחבר:
+1. פתח לי מסך הזנה מאובטח אחד לקוד החיבור. אל תבקש ממני להדביק את הקוד בצ׳אט.
+   את הקוד אעתיק באפליקציה מהגדרות הקבוצה, בחלק "סוכן AI", כפתור "העתק קוד חיבור".
+2. אחרי שאזין את הקוד, בדוק חיבור בקריאת הרשימה והראה לי מה יש בה.
+3. מעכשיו, כשאבקש "תוסיף X לרשימה" או "מה יש ברשימה", בצע זאת דרך ה־API הזה
+   לקבוצה "${name}". אם ארצה קבוצה אחרת, אביא קוד חיבור חדש מאותה קבוצה.
 
 הערות:
-- קוד שגוי → 401; צור קוד חדש בהגדרות הקבוצה באפליקציה, חלק "סוכן AI".
-- שגיאת 403 "Not a member" → קוד חיבור לא תואם לקבוצה הנכונה.`;
+- קוד החיבור מאפשר גישה רק לקבוצות שאני חבר בהן.
+- שגיאת 403 "Not a member of this group" — אני לא חבר בקבוצה שבקוד.
+- שגיאת 401 — הקוד לא נכון או פג; בקש ממני להעתיק קוד חדש מהאפליקציה ולהזין אותו במסך המאובטח.`;
 
   try {
     await navigator.clipboard.writeText(guide);

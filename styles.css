@@ -1547,6 +1547,16 @@ body.sheet-open{overflow:hidden!important;touch-action:none!important}
   border:1.5px solid var(--border);font-size:12px;
 }
 .agent-btn--guide:active{background:var(--border)}
+.agent-how-to{
+  margin-top:10px;padding:10px 12px 8px;
+  background:var(--card2);border-radius:10px;
+  border:1px solid var(--border);
+  font-size:12px;line-height:1.6;color:var(--text2);
+}
+.agent-how-to p{margin:0 0 4px}
+.agent-how-to ol{margin:0 0 4px;padding-inline-start:18px}
+.agent-how-to li{margin-bottom:2px}
+.agent-how-to-note{font-size:11px;color:var(--red);margin:4px 0 0!important}
 
 /* ══ PRICE CHIP — shopping list item price preview ══ */
 .price-chip-area{min-height:0;overflow:hidden;display:block}
