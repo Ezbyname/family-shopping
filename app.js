@@ -8518,34 +8518,31 @@ window.revokeAgentToken = async function() {
   } catch(e) { toast('❌ שגיאה: ' + e.message); }
 };
 
-window.copyAgentKey = async function() {
-  if (!_agentTokenData?.token) return;
+function _buildConnectionCode() {
+  if (!_agentTokenData?.token || !groupId) return null;
+  return `FS1.${groupId}.${_agentTokenData.token}`;
+}
+
+window.copyAgentConnectionCode = async function() {
+  const code = _buildConnectionCode();
+  if (!code) return toast('⚠️ חסר מפתח או קבוצה');
   try {
-    await navigator.clipboard.writeText(_agentTokenData.token);
+    await navigator.clipboard.writeText(code);
     const btn = document.getElementById('agent-copy-btn');
     if (btn) { const orig = btn.innerHTML; btn.innerHTML = '✅ הועתק!'; setTimeout(() => { btn.innerHTML = orig; }, 1800); }
   } catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
 };
 
-window.copyAgentConnection = async function() {
-  const endpoint = window.location.origin + '/api/agent';
-  const text = `Endpoint: ${endpoint}\nGroup ID: ${groupId || ''}`;
-  try {
-    await navigator.clipboard.writeText(text);
-    const btn = document.getElementById('agent-copy-conn-btn');
-    if (btn) { const orig = btn.innerHTML; btn.innerHTML = '✅ הועתק!'; setTimeout(() => { btn.innerHTML = orig; }, 1800); }
-  } catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
-};
+window.copyAgentKey = window.copyAgentConnectionCode;
+window.copyAgentSetup = window.copyAgentConnectionCode;
 
 window.shareAgentKey = async function() {
-  if (!_agentTokenData?.token) return;
-  const key = _agentTokenData.token;
+  const code = _buildConnectionCode();
+  if (!code) return toast('⚠️ חסר מפתח או קבוצה');
   if (navigator.share) {
-    try { await navigator.share({ title: 'מפתח Muse', text: key }); } catch(_) {}
+    try { await navigator.share({ title: 'קוד חיבור Family Shopping', text: code }); } catch(_) {}
   } else {
-    try { await navigator.clipboard.writeText(key); toast('📋 המפתח הועתק'); }
+    try { await navigator.clipboard.writeText(code); toast('📋 הקוד הועתק'); }
     catch(_) { toast('❌ שיתוף לא זמין — נסה להעתיק'); }
   }
 };
-
-window.copyAgentSetup = window.copyAgentKey;
