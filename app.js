@@ -8527,17 +8527,24 @@ window.copyAgentKey = async function() {
   } catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
 };
 
+window.copyAgentConnection = async function() {
+  const endpoint = window.location.origin + '/api/agent';
+  const text = `Endpoint: ${endpoint}\nGroup ID: ${groupId || ''}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    const btn = document.getElementById('agent-copy-conn-btn');
+    if (btn) { const orig = btn.innerHTML; btn.innerHTML = '✅ הועתק!'; setTimeout(() => { btn.innerHTML = orig; }, 1800); }
+  } catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
+};
+
 window.shareAgentKey = async function() {
   if (!_agentTokenData?.token) return;
   const key = _agentTokenData.token;
-  const text = `מפתח Muse לרשימות קניות:\n${key}`;
   if (navigator.share) {
-    try { await navigator.share({ title: 'מפתח Muse', text }); } catch(_) {}
+    try { await navigator.share({ title: 'מפתח Muse', text: key }); } catch(_) {}
   } else {
-    try {
-      await navigator.clipboard.writeText(key);
-      toast('📋 המפתח הועתק');
-    } catch(_) { toast('❌ שיתוף לא זמין — נסה להעתיק'); }
+    try { await navigator.clipboard.writeText(key); toast('📋 המפתח הועתק'); }
+    catch(_) { toast('❌ שיתוף לא זמין — נסה להעתיק'); }
   }
 };
 
