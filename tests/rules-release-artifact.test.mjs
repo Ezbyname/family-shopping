@@ -5,7 +5,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-const RELEASE_RULES_SHA256 = 'fa7741ad3056af2e15e1e7d6d0963b6a6bb9432a2002f240adc6fa6459058246';
+const RELEASE_RULES_SHA256 = '7c5ee045115770bca4fce034b9f3f2a1451ed8e81a5a065bf7ec20e179209787';
 const LIVE_RULES_SHA256 = '27b6d30aaa38a542c191da60559abf509e67ce8f604b054cc0282b342afd3b7b';   // Production, 2026-11-30
 let passed = 0, failed = 0;
 const check = (name, ok, detail = '') => { if (ok) { passed++; console.log(`  ✅ ${name}`); } else { failed++; console.error(`  ❌ ${name}${detail ? ' — ' + detail : ''}`); } };
@@ -38,9 +38,18 @@ check('RULES-05 legacy priceReports closed; priceReportsPublic read-only (v1 rea
 const g = r.groups?.$groupId || {};
 check('RULES-06 no ancestor write grant on groups / groups/$groupId / groupInvites; no public info read; no invite listing',
   !('.write' in (r.groups || {})) && !('.write' in g) && !('.read' in (g.info || {})) && !('.read' in r.groupInvites) && !('.write' in r.groupInvites) && '$token' in r.groupInvites);
-const outside = x => { const y = { ...x }; for (const k of ['priceReports', 'priceReportsPublic', 'groups', 'groupInvites']) delete y[k]; return JSON.stringify(y); };
-check('RULES-07 every rule outside reports/groups/invites is identical to live Production', outside(r) === outside(live));
+const outside = x => { const y = { ...x }; for (const k of ['priceReports', 'priceReportsPublic', 'groups', 'groupInvites', 'agentTokens', 'userAgentTokens']) delete y[k]; return JSON.stringify(y); };
+check('RULES-07 every rule outside reports/groups/invites/agent keys is identical to live Production', outside(r) === outside(live));
 check('RULES-08 root deny-all $other preserved', JSON.stringify(r.$other) === '{".read":false,".write":false}');
+
+// 3.2.9: Smart Agent personal keys. The agent writes as the key's owner, so no rule may trust a service account.
+const at = r.agentTokens?.$token || {}, ut = r.userAgentTokens?.$uid || {};
+check('RULES-09 agent keys: key table unreadable and unlistable; own uid only; strict shape; own copy private to its owner',
+  JSON.stringify(Object.keys(r.agentTokens || {})) === '["$token"]' && at['.read'] === false && /matches\(\/\^\[0-9a-f\]\{64\}\$\/\)/.test(at['.write']) &&
+  at['.write'].includes("(!data.exists() || data.child('uid').val() === auth.uid)") && at['.write'].includes("(!newData.exists() || newData.child('uid').val() === auth.uid)") &&
+  at.uid?.['.validate'] === 'newData.val() === auth.uid' && at.$other?.['.validate'] === false &&
+  JSON.stringify(Object.keys(r.userAgentTokens || {})) === '["$uid"]' && ['.read', '.write'].every(k => ut[k] === 'auth !== null && auth.uid === $uid') && ut.$other?.['.validate'] === false);
+check('RULES-10 no rule grants anything to a service account or custom claim', !/gserviceaccount|auth\.token|auth\.provider/i.test(JSON.stringify(r)));
 
 console.log(`\nRULES artifact: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -68,11 +68,9 @@
             "invite": { ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())" }
           }
         },
-        // Shopping-list items and every other group child: members or project service accounts.
-        // Service-account writes (agent API) carry auth.token.email ending in
-        // @family-shopping-list-7ad33.iam.gserviceaccount.com but are never group members.
+        // Shopping-list items and every other group child: members only.
         "$other": {
-          ".write": "auth !== null && (root.child('groups').child($groupId).child('members').hasChild(auth.uid) || (auth.token.email != null && auth.token.email.matches(/^[^@]+@family-shopping-list-7ad33\\.iam\\.gserviceaccount\\.com$/)))"
+          ".write": "auth !== null && root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
         }
       }
     },
@@ -130,19 +128,27 @@
       }
     },
 
-    // ── Personal agent tokens ──────────────────────────────────────────────────
-    // userAgentTokens/{uid}: user reads/writes their own token metadata (not the secret)
-    // agentTokens/{token}: server-only lookup; client may write/delete only their own entry
+    // ── Smart Agent personal keys (3.2.9) ─────────────────────────────────────
+    // agentTokens/{key} -> { uid }: never readable by clients; a user may create, or delete, only
+    // a key that names their own uid. userAgentTokens/{uid}: the owner's own copy of the key.
+    // No service-account write exists anywhere: the agent API writes as the key's owner.
     "userAgentTokens": {
       "$uid": {
         ".read":  "auth !== null && auth.uid === $uid",
-        ".write": "auth !== null && auth.uid === $uid"
+        ".write": "auth !== null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['token', 'createdAt'])",
+        "token":     { ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{64}$/)" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "$other":    { ".validate": false }
       }
     },
     "agentTokens": {
       "$token": {
         ".read": false,
-        ".write": "auth !== null && $token.matches(/^[0-9a-f]{64}$/) && (!data.exists() || data.child('uid').val() === auth.uid) && (!newData.exists() || newData.child('uid').val() === auth.uid)"
+        ".write": "auth !== null && $token.matches(/^[0-9a-f]{64}$/) && (!data.exists() || data.child('uid').val() === auth.uid) && (!newData.exists() || newData.child('uid').val() === auth.uid)",
+        ".validate": "newData.hasChildren(['uid'])",
+        "uid":    { ".validate": "newData.val() === auth.uid" },
+        "$other": { ".validate": false }
       }
     },
 

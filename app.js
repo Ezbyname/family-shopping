@@ -33,7 +33,7 @@ const db  = getDatabase(app);
 // ── APP VERSION ────────────────────────────────────────────────────────────
 // Single source of truth for the frontend build. BUMP on every shipped fix so
 // "which build am I running?" is answerable from the UI (group/settings sheet).
-const APP_VERSION = '3.2.8';   // 2026-12: security release — PROD-AUTH-002 (verified-caller protected prices, BC-23 cache isolation, RG-03 single-use invitations, D5 sanitized reports, BASKET-01 savings, RG-07 environment isolation)
+const APP_VERSION = '3.2.9';   // 2026-12: Smart Agent security hotfix — FS-AGENT-SEC-001/002/003/005, FS-AGENT-CACHE-001
 
 // ── DEPARTMENT GROUPING (Stage 4) ──────────────────────────────────────────
 import { DEPARTMENTS, DEPT_OVERRIDES, DEPT_KEYWORDS, _normText, getItemDepartment } from './js/product-taxonomy.js';
@@ -9048,6 +9048,9 @@ window.executeImport = async function() {
 
 // ── Agent token management ────────────────────────────────────────────────────
 let _agentTokenData = null;
+// Always hand out the permanent address in Production: other Vercel addresses of the same
+// project are not stable and may require a Vercel login.
+const AGENT_PUBLIC_ENDPOINT = 'https://family-shopping-one.vercel.app/api/agent';
 
 window.loadAgentToken = async function() {
   const uid = auth.currentUser?.uid;
@@ -9069,13 +9072,13 @@ function _renderAgentTokenUI() {
   if (!statusEl) return;
   if (_agentTokenData?.token) {
     const t = _agentTokenData.token;
-    statusEl.textContent = 'מפתח פעיל: ' + t.slice(0,8) + '…' + t.slice(-4);
+    statusEl.textContent = 'מפתח נוצר: ' + t.slice(0,8) + '…' + t.slice(-4);
     statusEl.style.color = 'var(--accent, #2a7)';
     if (copyBtn)   copyBtn.style.display   = '';
     if (revokeBtn) revokeBtn.style.display = '';
     if (btnLbl)    btnLbl.textContent      = 'חדש מפתח';
   } else {
-    statusEl.textContent = 'אין מפתח — הסוכן לא מחובר';
+    statusEl.textContent = 'עדיין לא נוצר מפתח';
     statusEl.style.color = 'var(--muted)';
     if (copyBtn)   copyBtn.style.display   = 'none';
     if (revokeBtn) revokeBtn.style.display = 'none';
@@ -9104,7 +9107,8 @@ window.generateAgentToken = async function() {
 window.revokeAgentToken = async function() {
   const uid = auth.currentUser?.uid;
   if (!uid || !_agentTokenData?.token) return;
-  if (!confirm('לבטל את המפתח? הסוכן לא יוכל עוד לגשת לרשימות.')) return;
+  if (!await appConfirm({ title: 'לבטל את המפתח?', body: 'הסוכן לא יוכל עוד לגשת לרשימות.', confirmLabel: 'בטל מפתח', cancelLabel: 'חזרה' })) return;
+  if (!_agentTokenData?.token) return;
   const updates = {};
   updates[`userAgentTokens/${uid}`]              = null;
   updates[`agentTokens/${_agentTokenData.token}`] = null;
@@ -9118,7 +9122,7 @@ window.revokeAgentToken = async function() {
 
 window.copyAgentSetup = async function() {
   if (!_agentTokenData?.token) return;
-  const endpoint = window.location.origin + '/api/agent';
+  const endpoint = FB_ENV.env === 'production' ? AGENT_PUBLIC_ENDPOINT : window.location.origin + '/api/agent';
   const text = [
     'Endpoint: ' + endpoint,
     'Group ID: ' + (groupId || ''),

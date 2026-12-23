@@ -1,44 +1,17 @@
-// api/_agent-auth.js — Bearer-token auth for Agent endpoints
+// api/_agent-auth.js — Smart Agent credentials (FS-AGENT-SEC-001).
 //
-// Server-key env vars (checked in order):
-//   AGENT_KEYS=alice:key1,bob:key2   named multi-key (name becomes addedBy)
-//   AGENT_API_KEY=singlekey          legacy single key (name = "agent")
-//
-// Personal tokens stored in Firebase (agentTokens/{token} → { uid }) are
-// handled in agent.js — they give per-user, per-group scoped access.
+// The ONLY accepted credential is a personal key created in the app: 64 lowercase hex characters,
+// stored as agentTokens/{key} → { uid }. There is no server-wide key: every caller is one user.
+import { restGetPrivileged } from './_firebase.js';
+import { UID_RE } from './_auth.js';
 
-function _parseNamedKeys(raw) {
-  const result = new Map();
-  for (const entry of raw.split(',')) {
-    const colon = entry.indexOf(':');
-    if (colon < 1) continue;
-    const name = entry.slice(0, colon).trim();
-    const key  = entry.slice(colon + 1).trim();
-    if (name && key) result.set(key, name);
-  }
-  return result;
-}
+const KEY_RE = /^Bearer ([0-9a-f]{64})$/;
 
-/** Returns { name } if token matches a server key, null otherwise. Never sends HTTP response. */
-export function resolveServerKey(token) {
-  if (!token) return null;
-  const namedRaw = process.env.AGENT_KEYS || '';
-  if (namedRaw) {
-    const keys = _parseNamedKeys(namedRaw);
-    const name = keys.get(token);
-    return name ? { name } : null;
-  }
-  const singleKey = process.env.AGENT_API_KEY || '';
-  if (singleKey) return token === singleKey ? { name: 'agent' } : null;
-  return null;
-}
-
-/** Legacy helper: checks server keys only, sends 401/503 on failure. */
-export function checkAgentAuth(req, res) {
-  const header = req.headers['authorization'] || '';
-  const token  = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token) { res.status(401).json({ error: 'Unauthorized' }); return false; }
-  const result = resolveServerKey(token);
-  if (!result) { res.status(401).json({ error: 'Unauthorized' }); return false; }
-  return result;
+/** @returns {Promise<string|null>} uid of the key owner; null = not a valid key. Throws if the lookup failed. */
+export async function resolveAgentUid(dbUrl, req) {
+  const header = req.headers?.authorization;
+  const key = typeof header === 'string' ? KEY_RE.exec(header.trim())?.[1] : null;
+  if (!key) return null;
+  const record = await restGetPrivileged(dbUrl, ['agentTokens', key], 4_000);
+  return typeof record?.uid === 'string' && UID_RE.test(record.uid) ? record.uid : null;
 }
