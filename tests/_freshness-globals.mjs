@@ -13,5 +13,5 @@ const code = [
   pick(/function _bcPriceWarnings\(s\) \{[\s\S]*?\n\}/, '_bcPriceWarnings'),
   pick(/const _bcVerified = [^\n]*;/, '_bcVerified'),
 ].join('\n');
-Object.assign(globalThis, freshness);
+Object.assign(globalThis, freshness, { _bcUnlinked: [], _bcUnlinkedNames: () => [] });   // these tests have every item linked; BC-02 covers the other case
 Object.assign(globalThis, new Function(`${code}\nreturn { _jsq, _cleanRecords, oldPriceBadge, _bcPriceWarnings, _bcVerified };`)());

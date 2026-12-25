@@ -8495,6 +8495,11 @@ window.closeBasketCompare = function() {
 // Pagination state for basket compare
 let _bcAllResults = [];
 let _bcShownCount = 0;
+let _bcUnlinked   = [];   // names of list items the comparison cannot include
+// Items still to buy that have no product (barcode) yet: they have no price anywhere.
+function _bcUnlinkedNames() {
+  return Object.values(items || {}).filter(i => i && !i.bought && !isValidBarcode(i.barcode || i.attached?.barcode || '')).map(i => i.name || '');
+}
 const _BC_PAGE = 10;
 
 // ── Per-branch navigation for basket compare (FS-CART-BRANCH-NAV-001) ────────
@@ -8532,14 +8537,17 @@ function _renderBasketCompare(data, requestItems) {
   const full     = results.filter(s => !(s.missingItems?.length));
   const partial  = results.filter(s => (s.missingItems?.length || 0) > 0 && s.availableItems > 0);
   const verified = full.filter(_bcVerified);
-  const cheapest = data.bestFullBasket;          // the API never puts an old price here
-  const summary  = data.summary;
+  _bcUnlinked    = _bcUnlinkedNames();
+  const left     = _bcUnlinked.length;
+  const cheapest = left ? null : data.bestFullBasket;   // never an old price (API), never a part of the list
+  const summary  = left ? null : data.summary;
   const hasLoc   = _hasLoc();
   _bcAllResults  = results;
   _bcShownCount  = 0;
   // PROD-AUTH-002: family manual prices were requested but not served.
-  const protectedNote = data.protectedComplete === false
-    ? `<div class="pd-warn-banner bc-protected-incomplete">ℹ מחירים משפחתיים אינם זמינים כרגע — ההשוואה מבוססת על מחירים ציבוריים בלבד</div>` : '';
+  const protectedNote = (data.protectedComplete === false
+    ? `<div class="pd-warn-banner bc-protected-incomplete">ℹ מחירים משפחתיים אינם זמינים כרגע — ההשוואה מבוססת על מחירים ציבוריים בלבד</div>` : '')
+    + (left ? `<div class="pd-warn-banner">⚠ ${left === 1 ? 'מוצר אחד ברשימה לא נכלל' : `${left} מוצרים ברשימה לא נכללו`} בהשוואה: ${_bcUnlinked.slice(0, 5).map(esc).join(', ')}${left > 5 ? ' ועוד' : ''}. כדי לראות מה הסל הזול ביותר, לחץ "בחר מוצר" ליד כל אחד מהם ברשימה.</div>` : '');
   let html = protectedNote;
 
   if (!results.length) {
@@ -8580,7 +8588,7 @@ function _renderBasketCompare(data, requestItems) {
         <button class="bc-hero-btn ghost" onclick="_bcToggleBreakdown(0)">📋 פירוט</button>
       </div>
     </div>`;
-  } else if (full.length) {
+  } else if (full.length && !left) {
     html += `<div class="bc-no-full bc-only-old">
       <div class="bc-ns-icon">⚠️</div>
       <p>אין כרגע סל מלא שכל המחירים בו עדכניים${hasLoc ? ' בטווח הזה' : ''}</p>
@@ -8608,7 +8616,7 @@ function _renderBasketCompare(data, requestItems) {
     const firstPage = Math.min(_BC_PAGE, full.length);
     if (full.length > 1) {
       html += `<div class="bc-section-header">
-        <span class="bc-section-title">כל הרשימה — ${full.length} חנויות</span>
+        <span class="bc-section-title">${left ? 'המוצרים שנכללו' : 'כל הרשימה'} — ${full.length} חנויות</span>
         <span class="bc-status-line" id="bc-status">מציג 1–${firstPage} מתוך ${full.length}</span>
       </div>`;
     }
@@ -8637,7 +8645,7 @@ function _renderBasketCompare(data, requestItems) {
 
 function _bcRenderCard(s, rank, bestTotal, isChampion) {
   const priceWarn   = _bcPriceWarnings(s);
-  const verified    = !priceWarn && !(s.missingItems?.length);
+  const verified    = !priceWarn && !(s.missingItems?.length) && !_bcUnlinked.length;
   // A difference is meaningful only between complete baskets whose prices are all current.
   const delta       = (bestTotal != null && !isChampion && verified) ? (s.total - bestTotal) : 0;
   const missingCnt  = s.missingItems?.length || 0;
@@ -8670,7 +8678,7 @@ function _bcRenderCard(s, rank, bestTotal, isChampion) {
     </div>
     <div class="bc-rank-footer">
       <div class="bc-rank-items">
-        <strong>${s.availableItems}</strong>/${s.totalItems} מוצרים
+        <strong>${s.availableItems}</strong>/${s.totalItems + _bcUnlinked.length} מוצרים
         ${missingCnt > 0 ? `<span class="bc-rank-missing"> · חסרים ${missingCnt}: ${missing3}${moreMissing}</span>` : ''}
       </div>
       ${isChampion ? `<div class="bc-rank-delta cheaper">🏆 הכי זול</div>`
@@ -8740,7 +8748,7 @@ window._bcSplitShopping = function() {
 
 window._bcShowMore = function() {
   const full         = _bcAllResults.filter(s => !(s.missingItems?.length));
-  const cheapestTotal = full.find(_bcVerified)?.total ?? null;
+  const cheapestTotal = _bcUnlinked.length ? null : full.find(_bcVerified)?.total ?? null;
   const nextBatch    = full.slice(_bcShownCount, _bcShownCount + _BC_PAGE);
   const prevShown    = _bcShownCount;
 

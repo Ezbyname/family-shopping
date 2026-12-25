@@ -52,5 +52,45 @@ await t('PF-20 a family price is judged by the date it was entered; a personal c
   eq(f.summarizePrices([old, undated, official]).min, 6.5, 'cheapest'); eq(/^מחיר משפחתי ישן · הוזן ב-\d+\.\d+\.\d{4}$/.test(f.oldPriceLabel(old)), true, f.oldPriceLabel(old)); eq(f.oldPriceLabel(undated), 'מחיר משפחתי · מועד ההזנה לא ידוע', 'undated'); eq(f.oldPriceLabel(today), '', 'today');
   eq(f.priceFreshness({ price: 5, displayPrice: 4, source: 'official', override: { overridePrice: 4 }, syncedAt: iso(900) }), 'user', 'correction');
 });
+// Found by the Owner on a phone: the catalog knows this snack as ציטוס and צ׳יטוס, never with a straight apostrophe.
+const catalog = { 'ציטוס': ['ציטוס שמנת בצל', 'ציטוס Puff'], 'צ׳יטוס': ['צ׳יטוס Crunchy בטעם גבינה'], "צ'יטוס": [], "קוטג'": ["קוטג' 5%"], 'Cheetos': ['Cheetos Puffs'] };
+const withCatalog = async (fn, down = () => false) => {
+  const real = globalThis.fetch, asked = [];
+  globalThis.fetch = async u => { const p = new URL(u).searchParams, q = p.get('search_terms'), il = p.has('tag_0'); asked.push((il ? 'il:' : 'all:') + q); if (down(q, il)) return { ok: false, status: 503 };
+    return { ok: true, status: 200, json: async () => ({ products: (catalog[q] || []).map((n, i) => ({ code: q + i, product_name_he: n, product_name: n, countries_tags: ['en:israel'] })) }) }; };
+  try { return { r: await fn((await import('../api/_openfoodfacts.js')).searchOpenFoodFacts), asked }; } finally { globalThis.fetch = real; }
+};
+const found = r => r.batches.flatMap(b => b.products.map(p => p.product_name_he));
+await t("SR-01 צ'יטוס finds the products the catalog spells without or with another apostrophe", async () => {
+  const { r } = await withCatalog(s => s({ q: "צ'יטוס", pageSize: 40 })); eq(r.status, 'ok', 'status'); eq(found(r).sort(), ['ציטוס Puff', 'ציטוס שמנת בצל', 'צ׳יטוס Crunchy בטעם גבינה'].sort(), 'products');
+});
+await t('SR-02 the other spellings are asked only when the typed one found nothing', async () => {
+  eq((await withCatalog(s => s({ q: "קוטג'", translatedQ: 'cottage cheese' }))).asked, ["il:קוטג'", 'il:cottage cheese', 'all:cottage cheese'], 'found at once');
+  eq((await withCatalog(s => s({ q: 'Cheetos' }))).asked, ['il:Cheetos', 'all:Cheetos'], 'no Hebrew'); eq((await withCatalog(s => s({ q: 'אבגדה' }))).asked, ['il:אבגדה', 'all:אבגדה'], 'no apostrophe');
+});
+await t('SR-03 an empty answer is still told apart from a catalog that is down', async () => {
+  eq((await withCatalog(s => s({ q: "ז'אבגד" }))).r.status, 'SUCCESS_WITH_ZERO_RESULTS', 'nothing exists'); eq((await withCatalog(s => s({ q: "צ'יטוס" }), () => true)).r.status, 'REMOTE_FAILURE', 'down');
+  const { bpIsIncompleteHebrewCorpus } = await import('../js/bp-search.js'); const { r } = await withCatalog(s => s({ q: "צ'יטוס" }), (q, il) => !il || q === "צ'יטוס");
+  eq([r.status, bpIsIncompleteHebrewCorpus(r.batches, 'he')], ['ok', false], 'one spelling answered');
+});
+await t('SR-04 a catalog that is down costs at most 9 requests and stops at the time limit; 4xx is never repeated', async () => {
+  const all = await withCatalog(s => s({ q: "צ'יטוס", translatedQ: 'cheetos' }), () => true); eq([all.r.status, all.asked.length <= 9, all.r.batches.every(b => b.error === 'off_http_5xx')], ['REMOTE_FAILURE', true, true], all.asked.length + ' requests');
+  const real = globalThis.fetch, run = async (reply, budgetMs) => { let n = 0; globalThis.fetch = (u, o) => { n++; return reply(o); }; const from = Date.now(); try { const r = await (await import('../api/_openfoodfacts.js')).searchOpenFoodFacts({ q: "צ'יטוס", translatedQ: 'cheetos', budgetMs }); return { status: r.status, n, ms: Date.now() - from }; } finally { globalThis.fetch = real; } };
+  const hang = await run(o => new Promise((_, no) => { const k = setInterval(() => {}, 1000); o.signal.addEventListener('abort', () => { clearInterval(k); no(o.signal.reason); }); }), 400); eq([hang.status, hang.ms < 1500], ['REMOTE_FAILURE', true], 'silent catalog ' + hang.ms + ' ms');
+  const refused = await run(async () => ({ ok: false, status: 400 }), 5000); eq([refused.status, refused.n], ['REMOTE_FAILURE', 5], '4xx');
+});
+const basket = (items, data) => {
+  const part = (a, b) => { const i = app.indexOf(a); if (i < 0) throw new Error('not found: ' + a); return app.slice(i, app.indexOf(b, i) + b.length); }, body = { innerHTML: '' };
+  const src = [part('function _bcUnlinkedNames(', '\n}\n'), part('let _bcUnlinked', '\n'), part('function _renderBasketCompare(', '\n}\n'), part('function _bcRenderCard(', '\n}\n')].join('\n');
+  new Function('items', 'data', 'document', 'esc', 'isValidBarcode', '_bcPriceWarnings', '_bcVerified', 'oldPriceBadge', src + "\nlet _bcNavTargets, _bcAllResults, _bcShownCount; const _BC_PAGE = 20, _hasLoc = () => false, _bcNavButton = () => '';\n_renderBasketCompare(data, []);")(items, data, { getElementById: () => body }, esc, b => /^\d{8,14}$/.test(b || ''), () => '', s => !s.missingItems.length, () => '');
+  return body.innerHTML;
+};
+const shop = (n, total) => ({ chainName: n, storeName: n, total, availableItems: 1, totalItems: 1, missingItems: [], items: [] }), two = { results: [shop('א', 6.5), shop('ב', 7.2)], bestFullBasket: shop('א', 6.5), summary: { maxSavings: .7 } };
+const milk = { name: 'חלב', attached: { barcode: '7290004131074' } };
+await t('BC-01 every product is linked: the cheapest basket is still named', () => { const h = basket({ a: milk, b: { name: 'ישן', bought: true } }, two); eq([/🏆 הכי זול בשבילך/.test(h), /תחסוך/.test(h), /🥇/.test(h), /לא נכלל/.test(h)], [true, true, true, false], 'marks'); });
+await t('BC-02 a product without a link is named, and no basket is called the cheapest', () => {
+  const h = basket({ a: milk, b: { name: "צ'יטוס <b>" } }, two); eq([/🏆/.test(h), /תחסוך/.test(h), /🥇/.test(h), /כל הרשימה/.test(h)], [false, false, false, false], 'marks');
+  eq([h.includes("צ&#39;יטוס &lt;b&gt;"), h.includes('<strong>1</strong>/2 מוצרים'), /₪6\.50/.test(h)], [true, true, true], 'explained, and prices stay');
+});
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

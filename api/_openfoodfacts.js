@@ -12,7 +12,8 @@ const OFF_IL =
 const OFF_UA = 'FamilyShoppingIL/7.0';
 const OFF_TIMEOUT_MS = 7_500;
 
-// One bounded retry only for upstream HTTP 5xx responses.
+// Two bounded retries, only for upstream HTTP 5xx responses: one retry still left about a
+// quarter of the searches without an answer (measured 2026-12-25), a second one almost none.
 //
 // We intentionally do NOT retry:
 // - 4xx: request/client condition, not expected to recover immediately
@@ -22,8 +23,13 @@ const OFF_TIMEOUT_MS = 7_500;
 //
 // The short delay gives transient OFF failures a chance to recover without
 // introducing an unbounded retry loop or request burst.
-const OFF_5XX_RETRY_COUNT = 1;
+const OFF_5XX_RETRY_COUNT = 2;
 const OFF_5XX_RETRY_DELAY_MS = 500;
+
+// Limits for one whole search, whatever the catalog does: at most 5 requests + 4 retries, and an
+// answer before the app gives up (26 s) or the function is stopped (30 s).
+const OFF_SEARCH_RETRIES = 4;
+const OFF_SEARCH_BUDGET_MS = 20_000;
 
 export const OFF_ERR = {
   HTTP_4XX: 'off_http_4xx',
@@ -48,18 +54,20 @@ export function buildOffUrl(q, pageSize, ilFilter) {
   );
 }
 
-export async function fetchOffBatch(strategy, url) {
+export async function fetchOffBatch(strategy, url, budget = { retries: OFF_5XX_RETRY_COUNT, deadline: Infinity }) {
   for (
     let attempt = 0;
     attempt <= OFF_5XX_RETRY_COUNT;
     attempt++
   ) {
+    const timeLeft = budget.deadline - Date.now();
+    if (timeLeft <= 0) return { strategy, products: [], error: attempt ? OFF_ERR.HTTP_5XX : OFF_ERR.TIMEOUT };
     try {
       const response = await fetch(url, {
         headers: {
           'User-Agent': OFF_UA,
         },
-        signal: AbortSignal.timeout(OFF_TIMEOUT_MS),
+        signal: AbortSignal.timeout(Math.min(OFF_TIMEOUT_MS, timeLeft)),
       });
 
       if (!response.ok) {
@@ -67,8 +75,10 @@ export async function fetchOffBatch(strategy, url) {
 
         if (
           is5xx &&
-          attempt < OFF_5XX_RETRY_COUNT
+          attempt < OFF_5XX_RETRY_COUNT &&
+          budget.retries > 0
         ) {
+          budget.retries--;
           await new Promise(resolve =>
             setTimeout(resolve, OFF_5XX_RETRY_DELAY_MS)
           );
@@ -132,6 +142,13 @@ export async function fetchOffBatch(strategy, url) {
   };
 }
 
+// The catalog matches words exactly, and the same Hebrew name is stored as צ'יטוס, צ׳יטוס or
+// ציטוס. Returns the other spellings of a query with an apostrophe after a Hebrew letter.
+export function hebrewSpellings(q) {
+  const mark = /([א-ת])['’׳]/g;
+  return [...new Set([q.replace(mark, '$1'), q.replace(mark, '$1׳')])].filter(s => s !== q && s.trim());
+}
+
 export function classifyOffBatches(batches) {
   const totalProducts = batches.reduce(
     (count, batch) => count + batch.products.length,
@@ -157,7 +174,9 @@ export async function searchOpenFoodFacts({
   q,
   translatedQ = q,
   pageSize = 20,
+  budgetMs = OFF_SEARCH_BUDGET_MS,
 }) {
+  const budget = { retries: OFF_SEARCH_RETRIES, deadline: Date.now() + budgetMs };
   const strategyDefs = [
     {
       strategy: 'original_il',
@@ -184,9 +203,17 @@ export async function searchOpenFoodFacts({
   const batches = [];
 
   for (const def of strategyDefs) {
-    batches.push(
-      await fetchOffBatch(def.strategy, def.url)
-    );
+    const batch = await fetchOffBatch(def.strategy, def.url, budget);
+    batches.push(batch);
+
+    // Nothing for the typed spelling: ask for the other ones. Not after a timeout, to stay
+    // inside the execution budget.
+    if (def.strategy !== 'original_il' || batch.products.length || batch.error === OFF_ERR.TIMEOUT) continue;
+    for (const spelling of hebrewSpellings(q)) {
+      const other = await fetchOffBatch('spelling_il', buildOffUrl(spelling, pageSize, true), budget);
+      batches.push(other);
+      if (other.error === OFF_ERR.TIMEOUT) break;
+    }
   }
 
   return {

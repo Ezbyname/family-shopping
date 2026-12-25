@@ -93,9 +93,9 @@ try {
     );
 
     eq(
-      '4. persistent 5xx is attempted only twice',
+      '4. persistent 5xx is attempted only three times',
       calls,
-      2
+      3
     );
 
     eq(
