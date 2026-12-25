@@ -2200,8 +2200,8 @@ window.saveManualPrice = function(storeName, inputId) {
   if (!selectedProduct) return;
   // Add to product stores
   const existing = selectedProduct.stores.find(s => s.store === storeName);
-  if (existing) { existing.price = val; existing.source = 'manual'; }
-  else selectedProduct.stores.push({ store: storeName, price: val, unit: '', source: 'manual' });
+  if (existing) { existing.price = val; existing.source = 'manual'; existing.submittedAt = new Date().toISOString(); }
+  else selectedProduct.stores.push({ store: storeName, price: val, unit: '', source: 'manual', submittedAt: new Date().toISOString() });
   showProductPrices(selectedProduct);
   toast('💰 מחיר נשמר!');
 };
@@ -8032,7 +8032,7 @@ function _renderPriceDetail() {
     const addrLine     = storeAddressLine(p);
 
     // Freshness label
-    const freshInfo   = _freshnessLabel(p.syncedAt);
+    const freshInfo   = _freshnessLabel(p.syncedAt ?? p.submittedAt);
     const freshBadge  = oldPriceBadge(p) || `<span class="fresh-label ${freshInfo.cls}">${freshInfo.label}</span>`;
 
     const metaParts = [];

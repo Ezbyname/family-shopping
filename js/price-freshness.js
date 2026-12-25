@@ -5,8 +5,9 @@
 //   fresh    synced at most 36 h ago
 //   stale    synced more than 36 h ago
 //   unknown  the time is missing, invalid or in the future: never treated as current
-//   user     a personal correction or a family price: entered by people, not an official price.
-//            Ranked as before, but it never makes a price or a basket "verified".
+//   user     a personal correction, or a family price entered in the last 36 h: entered by people,
+//            not an official price. It never makes a price or a basket "verified".
+// A family price is judged by the time it was entered; an older one is stale like any other.
 
 export const STALE_MS = 36 * 3_600_000;
 const FUTURE_TOLERANCE_MS = 10 * 60_000;   // small clock differences only
@@ -19,19 +20,22 @@ export function parsePriceTime(value, now = Date.now()) {
   return Number.isFinite(ms) && ms > 0 && ms <= now + FUTURE_TOLERANCE_MS ? ms : null;
 }
 
-const isUserPrice = p => p?.source === 'manual' || p?.source === 'user_override' || p?.sourceDisplay === 'user_override' || !!p?.override;
+const isCorrection = p => p?.source === 'user_override' || p?.sourceDisplay === 'user_override' || !!p?.override;
 
-/** Sync time of this price. Live (proxy) prices carry fetchedAt instead of syncedAt. */
+const isFamilyPrice = p => p?.source === 'manual' && !isCorrection(p);
+
+/** Time of this price: sync time, live (proxy) fetch time, or the time a family price was entered. */
 export function priceTime(p, now = Date.now()) {
+  if (isFamilyPrice(p)) return parsePriceTime(p.submittedAt ?? p.syncedAt, now);
   return parsePriceTime(p?.syncedAt ?? (p?.source === 'proxy' ? p?.fetchedAt : null), now);
 }
 
 /** @returns {'fresh'|'stale'|'unknown'|'user'} */
 export function priceFreshness(p, now = Date.now()) {
-  if (isUserPrice(p)) return 'user';
+  if (isCorrection(p)) return 'user';
   const ms = priceTime(p, now);
   if (ms === null) return 'unknown';
-  return now - ms > STALE_MS ? 'stale' : 'fresh';
+  return now - ms > STALE_MS ? 'stale' : isFamilyPrice(p) ? 'user' : 'fresh';
 }
 
 /** True for prices that need an "old price" warning. */
@@ -72,8 +76,9 @@ export function summarizePrices(rows, now = Date.now()) {
 /** Hebrew warning for an old price with its real date; '' for a current one. */
 export function oldPriceLabel(p, now = Date.now()) {
   const f = priceFreshness(p, now);
-  if (f === 'unknown') return 'מחיר לא מאומת · מועד העדכון לא ידוע';
+  const family = isFamilyPrice(p);
+  if (f === 'unknown') return family ? 'מחיר משפחתי · מועד ההזנה לא ידוע' : 'מחיר לא מאומת · מועד העדכון לא ידוע';
   if (f !== 'stale') return '';
   const d = new Date(priceTime(p, now));
-  return `מחיר ישן · עודכן ב-${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`;
+  return `${family ? 'מחיר משפחתי ישן · הוזן' : 'מחיר ישן · עודכן'} ב-${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`;
 }

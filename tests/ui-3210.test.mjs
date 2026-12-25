@@ -45,5 +45,12 @@ await t('UI-07 copy key / address / everything (FS-AGENT-UX-001)', async () => {
   eq(clip[2].split('\n').slice(0, 3), ['Endpoint: https://family-shopping-one.vercel.app/api/agent', 'Group ID: 100001', 'API Key:  ' + token], 'first lines unchanged'); eq(/DELETE/.test(clip[2]) && /Never guess/.test(clip[2]), true, 'instructions');
   for (const id of ['agent-copy-key-btn', 'agent-copy-url-btn', 'agent-copy-btn']) eq(html.includes(`id="${id}"`) && app.includes(`'${id}'`), true, id);
 });
+await t('PF-20 a family price is judged by the date it was entered; a personal correction stays the user\'s choice', async () => {
+  const f = await import('../js/price-freshness.js'), now = Date.now(), H = 3_600_000, iso = h => new Date(now - h * H).toISOString();
+  const official = { price: 6.5, source: 'official', syncedAt: iso(5), chainId: 'a' }, old = { price: 2, source: 'manual', submittedAt: iso(24 * 60), chainId: 'b' }, today = { price: 3, source: 'manual', submittedAt: iso(2), chainId: 'c' }, undated = { price: 1, source: 'manual', chainId: 'd' };
+  eq([old, today, undated].map(p => f.priceFreshness(p)), ['stale', 'user', 'unknown'], 'class'); eq(f.rankPrices([undated, old, official]).map(p => p.price), [6.5, 1, 2], 'an old family price is below a current official one');
+  eq(f.summarizePrices([old, undated, official]).min, 6.5, 'cheapest'); eq(/^מחיר משפחתי ישן · הוזן ב-\d+\.\d+\.\d{4}$/.test(f.oldPriceLabel(old)), true, f.oldPriceLabel(old)); eq(f.oldPriceLabel(undated), 'מחיר משפחתי · מועד ההזנה לא ידוע', 'undated'); eq(f.oldPriceLabel(today), '', 'today');
+  eq(f.priceFreshness({ price: 5, displayPrice: 4, source: 'official', override: { overridePrice: 4 }, syncedAt: iso(900) }), 'user', 'correction');
+});
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

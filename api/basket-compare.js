@@ -14,7 +14,7 @@ import {
   haversine, setCors, isValidBarcode, logError,
 } from './_firebase.js';
 import { authorizeProtectedScopes, applyProtectedCachePolicy } from './_auth.js';
-import { priceFreshness, isOldPrice, priceTime } from './_price-freshness.js';
+import { priceFreshness, isOldPrice, priceTime, comparePrices } from './_price-freshness.js';
 
 // ── Travel cost model ────────────────────────────────────────────────────────
 const COST_PER_KM = parseFloat(process.env.COST_PER_KM_ILS || '1.50');
@@ -172,7 +172,8 @@ export default async function handler(req, res) {
       Object.values(manualData).forEach(p => {
         if (!p?.price) return;
         const k = (p.chainName || '').replace(/\s/g, '_') + '_0';
-        if (!byChain[k] || p.price < byChain[k].price) byChain[k] = { ...p, source: 'manual' };
+        const row = { ...p, source: 'manual' };   // a recent family price is preferred over an older, cheaper one
+        if (!byChain[k] || comparePrices(row, byChain[k]) < 0) byChain[k] = row;
       });
       Object.entries(byChain).forEach(([k, p]) => {
         if (!priceMap[barcode][k]) priceMap[barcode][k] = p;
