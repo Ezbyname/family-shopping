@@ -16,11 +16,12 @@ const { fail } = await runAgentSuite(process.env.AGENT_LABEL || 'emulator', {
   reset: async () => { await realFetch(url(''), { method: 'PUT', headers: owner, body: JSON.stringify(seed()) }); },
   dump: async () => (await realFetch(url(''), { headers: owner })).json(),
   removeMember: async (g, uid) => { await realFetch(url(`groups/${g}/members/${uid}`), { method: 'DELETE', headers: owner }); },
+  set: async (segs, v) => { await realFetch(url(segs.map(encodeURIComponent).join('/')), { method: 'PUT', headers: owner, body: JSON.stringify(v) }); },
   idTokenFor(uid) {
     if (!tokens.has(uid)) { const n = Math.floor(Date.now() / 1000); tokens.set(uid, `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ sub: uid, user_id: uid, aud: 'demo-agent', iss: 'https://securetoken.google.com/demo-agent', iat: n - 5, auth_time: n - 5, exp: n + 3600, firebase: { sign_in_provider: 'custom', identities: {} } })}.`); }
     return tokens.get(uid);
   },
-  request: ({ method, segs, body, uid }) => realFetch(url(segs.map(encodeURIComponent).join('/'), uid === null ? '' : `&auth=${tokens.get(uid)}`),
-    { method, headers: uid === null ? owner : {}, body: body === undefined ? undefined : JSON.stringify(body) }),
+  request: ({ method, segs, body, uid, headers: h }) => realFetch(url(segs.map(encodeURIComponent).join('/'), uid === null ? '' : `&auth=${tokens.get(uid)}`),
+    { method, headers: { ...(uid === null ? owner : {}), ...Object.fromEntries(['x-firebase-etag', 'if-match'].filter(k => h.get(k)).map(k => [k, h.get(k)])) }, body: body === undefined ? undefined : JSON.stringify(body) }),
 });
 process.exit(fail ? 1 : 0);

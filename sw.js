@@ -1,7 +1,7 @@
 // sw.js — Family Shopping PWA Service Worker v3
 // Strategy: Network-first for API/Firebase, Cache-first for app shell
 
-const CACHE_VERSION = 'fsl-v53';
+const CACHE_VERSION = 'fsl-v54';
 
 const APP_SHELL = [
   '/',
@@ -18,6 +18,7 @@ const APP_SHELL = [
   '/js/pd-location.js',
   '/js/api-auth.js',
   '/js/price-reports.js',
+  '/js/price-freshness.js',
   '/js/group-invites.js',
   '/js/firebase-env.js',
   '/js/bp-search.js',

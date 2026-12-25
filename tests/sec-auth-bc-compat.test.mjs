@@ -13,6 +13,7 @@
 // an in-process bridge — no client behaviour is re-implemented here.
 //
 // Synthetic, network-isolated (see tests/_sec-harness.mjs).
+import './_freshness-globals.mjs';
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { reset, state, call, bearer, TOKEN, UID, GROUP_A, GROUP_B, BC_OFFICIAL, BC_OTHER, BC_MANUAL,

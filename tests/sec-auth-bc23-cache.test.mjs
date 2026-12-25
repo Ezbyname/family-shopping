@@ -22,6 +22,7 @@
 // is never modified.
 //
 // BC-20N / BC-21B: missing BC-20 negative control and explicit finite request counts.
+import './_freshness-globals.mjs';
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';

@@ -17,6 +17,7 @@
 //
 // MR-19 runs the same detectors with the revocation invalidation disabled INSIDE
 // THIS HARNESS (product code untouched) and requires them to detect stale data.
+import './_freshness-globals.mjs';
 import { readFileSync } from 'node:fs';
 import { reset, state, call, TOKEN, UID, GROUP_A, GROUP_B, BC_OFFICIAL, BC_OTHER, BC_MANUAL,
          baseDb, makeRunner, syntheticVerifier, membershipReads, unauthProtectedAttempts, protectedDataReads,

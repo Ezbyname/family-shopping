@@ -18,6 +18,7 @@
 // v2.1.0: reads via fetch() REST API (no Admin SDK WebSocket hang)
 
 import { restGet, getDbUrl, getAdminToken, setCors, isValidBarcode } from './_firebase.js';
+import { priceFreshness, isOldPrice, priceTime } from './_price-freshness.js';
 import {
   normalizeCity, cityMatchesAny,
   buildStoreLookup, stripKeyZeros,
@@ -42,7 +43,6 @@ function parseCityParams(query) {
   return [...new Set(cities.map(c => c.trim()).filter(Boolean))];
 }
 
-const STALE_MS        = 36 * 3600 * 1000;
 const READ_TIMEOUT_MS = 5_000;
 
 export default async function handler(req, res) {
@@ -110,12 +110,11 @@ export default async function handler(req, res) {
       // City filter — matches any of the selected cities
       if (!cityMatchesAny(store.city, cityNorms)) continue;
 
-      const syncedAt = priceEntry.syncedAt
-        ? new Date(priceEntry.syncedAt).toISOString()
-        : null;
-      const isStale = priceEntry.syncedAt
-        ? (Date.now() - priceEntry.syncedAt) > STALE_MS
-        : true;
+      // FS-OPS-005-A: shared per-price rule; a missing or invalid time is never current.
+      const syncedMs  = priceTime(priceEntry);
+      const syncedAt  = syncedMs ? new Date(syncedMs).toISOString() : null;
+      const freshness = priceFreshness(priceEntry);
+      const isStale   = isOldPrice(priceEntry);
 
       results.push({
         storeKey,
@@ -134,12 +133,14 @@ export default async function handler(req, res) {
         currency:     'ILS',
         source:       priceEntry.source || 'official',
         syncedAt,
+        freshness,
         isStale,
       });
     }
 
-    // Sort: cheapest → chainName → storeName → storeId
+    // Sort: current before old → cheapest → chainName → storeName → storeId
     results.sort((a, b) => {
+      if (a.isStale !== b.isStale) return a.isStale ? 1 : -1;
       if (a.price !== b.price) return a.price - b.price;
       const cn = (a.chainName || '').localeCompare(b.chainName || '');
       if (cn !== 0) return cn;

@@ -95,7 +95,7 @@ const store = (k, lat, lng) => { const [chainId, storeId] = k.split('_');
   return { chainId, chainName: 'Chain ' + chainId, storeId, storeName: 'Store ' + k, city: 'SynCity', address: 'Addr ' + k, latitude: lat, longitude: lng, hasCoords: true }; };
 const STORES = { c1_1: store('c1_1', 32.001, 34.801), c2_2: store('c2_2', 32.002, 34.802), c3_3: store('c3_3', 32.003, 34.803),
                  c4_4: store('c4_4', 32.004, 34.804), c5_5: store('c5_5', 33.5, 35.5) };              // c5_5 is ~200 km away
-const row = (bc, k, price) => { const s = STORES[k]; return { barcode: bc, name: 'P' + bc.slice(-2), price, chainId: s.chainId, chainName: s.chainName, storeId: s.storeId, storeName: s.storeName, source: 'official' }; };
+const row = (bc, k, price) => { const s = STORES[k]; return { barcode: bc, name: 'P' + bc.slice(-2), price, chainId: s.chainId, chainName: s.chainName, storeId: s.storeId, storeName: s.storeName, source: 'official', syncedAt: Date.now() }; };
 const PRICES = {
   [B1]: { c1_1: row(B1, 'c1_1', 5), c2_2: row(B1, 'c2_2', 6), c3_3: row(B1, 'c3_3', 18), c5_5: row(B1, 'c5_5', 4) },
   [B2]: { c1_1: row(B2, 'c1_1', 7), c2_2: row(B2, 'c2_2', 8), c4_4: row(B2, 'c4_4', 1), c5_5: row(B2, 'c5_5', 4) },

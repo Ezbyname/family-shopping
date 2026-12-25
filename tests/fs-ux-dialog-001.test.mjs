@@ -223,7 +223,7 @@ await test('8d. item id is captured when the dialog opens (async-safe)', async (
 await test('9. delete logic unchanged: clearItemProduct body identical to HEAD 3941963/e377594', () => {
   if (process.env.APP_JS) return;                   // only meaningful against the working tree
   const head = execSync('git show e377594:app.js', { cwd: new URL('..', import.meta.url), encoding: 'utf8', maxBuffer: 64 << 20 });
-  const pick = src => { const i = src.indexOf('window.clearItemProduct = function'); return src.slice(i, src.indexOf('};', i) + 2); };
+  const pick = raw => { const src = raw.replace(/\r\n/g, '\n'), i = src.indexOf('window.clearItemProduct = function'); return src.slice(i, src.indexOf('};', i) + 2); };
   eq(pick(app), pick(head), 'clearItemProduct');
 });
 

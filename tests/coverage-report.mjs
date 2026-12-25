@@ -174,6 +174,6 @@ console.log(`Unmapped (fallback to raw Hebrew): ${unmapped.length}/${total}`);
 console.log('');
 console.log('Live Precision@3 must be measured from your Windows machine:');
 console.log('  $env:BASE="https://<vercel-preview-url>"');
-console.log('  $env:VERCEL_BYPASS="82TYgnhQCp0GjOnKrBDHae1FAP7wU8Yn"');
+console.log('  $env:VERCEL_BYPASS="<from your own shell, never saved>"');
 console.log('  node tests/search-quality.mjs');
 console.log(bar + '\n');

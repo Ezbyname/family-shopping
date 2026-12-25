@@ -16,6 +16,7 @@ import { restGet, restGetPrivileged, getDbUrl, getAdminToken, haversine, setCors
 import { authorizeProtectedScopes, applyProtectedCachePolicy } from './_auth.js';
 import { translateIngredient } from './_normalize-he.js';
 import { REPORTS_PUBLIC_ROOT, isReportBarcode, sanitizePublicReports, buildCommunityWarnings } from './_price-reports.js';
+import { rankPrices, isOldPrice, priceFreshness, priceTime } from './_price-freshness.js';
 import { resolveLocality } from './_localityResolver.js';
 import { searchOpenFoodFacts } from './_openfoodfacts.js';
 import { buildSearchLkgKey } from './_search-lkg.js';
@@ -26,7 +27,6 @@ import { createSearchLkgRuntime } from './_search-lkg-runtime.js';
 const INIT_TIMEOUT_MS  = 8_000;   // admin token fetch budget
 const READ_TIMEOUT_MS  = 5_000;   // per restGet call
 const BUILD_TIMEOUT_MS = 10_000;  // whole buildLayeredPrices budget
-const STALE_MS         = 36 * 3_600_000; // 36 h
 const MAX_PRICES       = 50;      // cap price list per barcode response
 const STORE_CACHE_MS   = 5 * 60_000;     // 5 min store index cache
 
@@ -682,7 +682,8 @@ async function buildLayeredPrices(
       }
     }
 
-    official.sort((a, b) => a.displayPrice - b.displayPrice);
+    // FS-OPS-005-A: freshness is decided per price; old prices never rank above current ones.
+    official = rankPrices(official).map(withFreshness);
   }
 
   // ── Return official result ───────────────────────────────────────────────
@@ -697,8 +698,9 @@ async function buildLayeredPrices(
     }
 
     const communityWarning = buildCommunityWarning(sanitizePublicReports(reportsData), official);
-    const latestSync  = Math.max(...official.map(p => p.syncedAt || 0));
-    const isStale     = !latestSync || (Date.now() - latestSync) > STALE_MS;
+    const latestSync  = Math.max(0, ...official.map(p => priceTime(p) || 0));
+    const staleCount  = official.filter(p => p.isStale).length;
+    const isStale     = staleCount === official.length;   // true only when nothing is current
     const lastUpdated = latestSync ? new Date(latestSync).toISOString() : null;
 
     if (ps.manual === 'authorized') ps.manual = 'not_needed';   // official wins; manual layer not consulted
@@ -706,6 +708,8 @@ async function buildLayeredPrices(
       prices:    official.slice(0, MAX_PRICES),
       source:    'firebase_cache',
       isStale,
+      hasStalePrices: staleCount > 0,
+      staleCount,
       lastUpdated,
       warning:   isStale ? 'Prices may be outdated — sync pending' : null,
       communityWarning,
@@ -736,7 +740,7 @@ async function buildLayeredPrices(
         source: 'proxy',
         displayPrice: p.price,
         city: cityForApi(p),
-      }));
+      })).map(withFreshness);
     if (hasLoc) {
       const idx = storeIndex ?? {};
       proxy = filterByRadius(
@@ -762,7 +766,7 @@ async function buildLayeredPrices(
         source: 'manual',
         displayPrice: p.price,
         city: cityForApi(p),
-      }))
+      })).map(withFreshness)
       .sort((a, b) => new Date(b.submittedAt || 0) - new Date(a.submittedAt || 0))
       .filter(p => {
         const k = p.chainName || p.storeName || '';
@@ -787,6 +791,11 @@ async function buildLayeredPrices(
   }
 
   return { prices: [], source: 'none', communityWarning: null, protectedStatus: ps };
+}
+
+// FS-OPS-005-A: 'fresh' | 'stale' | 'unknown' (no usable time) | 'user' (personal or family price).
+function withFreshness(p) {
+  return { ...p, freshness: priceFreshness(p), isStale: isOldPrice(p) };
 }
 
 // ── PROD-AUTH-002: protected-field allowlists ─────────────────────────────────

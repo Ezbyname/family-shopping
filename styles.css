@@ -267,7 +267,10 @@ body{font-family:'Rubik',sans-serif;background:var(--bg);color:var(--text);
   border:1.5px solid transparent;
   transition:opacity .3s,border-color .2s,background .2s;animation:sIn .2s ease;}
 @keyframes sIn{from{opacity:0;transform:translateY(-7px)}to{opacity:1;transform:translateY(0)}}
-.item-card.bought{opacity:.42;background:var(--surface)}
+/* Purchased: only the content fades. The favorite and delete buttons still work, so they stay at
+   full strength (FS-UX-BOUGHT-ICONS-001). .item-body is display:contents, so its children fade. */
+.item-card.bought{background:var(--surface)}
+.item-card.bought>:not(.item-acts):not(.item-body),.item-card.bought>.item-body>*{opacity:.42}
 .item-card.fav{border-color:rgba(22,163,74,.3)}
 .check-btn{width:26px;height:26px;border-radius:50%;border:2px solid var(--border);
   background:transparent;cursor:pointer;display:flex;align-items:center;
@@ -325,6 +328,10 @@ body{font-family:'Rubik',sans-serif;background:var(--bg);color:var(--text);
   transition:transform .1s,background .15s;background:var(--card2);color:var(--muted);}
 .act-btn:active{transform:scale(.78)}
 .act-btn.fav-on{background:var(--accent-dim);color:var(--accent)}
+/* Larger touch area without changing the visible size */
+.item-acts .act-btn.del{position:relative}
+.item-acts .act-btn.del::after{content:'';position:absolute;inset:-2px -9px -10px}
+.act-btn.del:focus-visible{outline:3px solid var(--blue);outline-offset:1px}
 .act-btn.del:active{background:rgba(248,113,113,.2);color:var(--red)}
 .empty{text-align:center;padding:50px 20px;color:var(--muted)}
 .empty .em{font-size:42px;margin-bottom:7px}
@@ -391,6 +398,9 @@ input[type=range]{flex:1;height:4px;border-radius:2px;accent-color:var(--accent)
 .spr-name{font-size:12px;font-weight:600}
 .spr-price{font-size:14px;font-weight:800}
 .spr.best .spr-price{color:var(--green)}
+/* FS-OPS-005-A: old or undated price. Dark text on a light chip, readable in both themes. */
+.old-price-badge{display:inline-block;font-size:11px;line-height:1.35;font-weight:700;white-space:normal;
+  background:#fef3c7;color:#7c2d12;border-radius:6px;padding:1px 6px}
 .best-badge{font-size:9px;background:var(--green);color:#fff;border-radius:4px;padding:1px 5px;font-weight:700}
 .no-price{font-size:12px;color:var(--muted)}
 .savings-bar{background:var(--accent-dim);border:1px solid rgba(22,163,74,.25);

@@ -18,7 +18,7 @@ const EXCHANGE = 'https://identitytoolkit.googleapis.com/v1/accounts:signInWithC
 const CACHE_MS = 50 * 60_000, CACHE_MAX = 500;
 const _tokens  = new Map();   // uid → { idToken, until }
 
-/** Codes: INVALID_PATH, USER_REJECTED, USER_AUTH_UNAVAILABLE, DB_DENIED, DB_FAILED. */
+/** Codes: INVALID_PATH, USER_REJECTED, USER_AUTH_UNAVAILABLE, DB_DENIED, DB_CONFLICT, DB_FAILED. */
 export class UserDbError extends Error {
   constructor(code, status = null) { super(code); this.code = code; this.status = status; }
 }
@@ -61,7 +61,7 @@ export function __resetUserTokensForTests() { _tokens.clear(); }
 
 /** Database access bound to one user. Paths are arrays of single segments, never strings. */
 export function userDb(dbUrl, uid) {
-  async function send(method, segments, data, ms) {
+  async function send(method, segments, data, ms, { headers = {}, withEtag = false } = {}) {
     if (!dbUrl || !isSafePathSegment(uid) || !Array.isArray(segments) || !segments.length || !segments.every(isSafePathSegment))
       throw new UserDbError('INVALID_PATH');
     const idToken = await idTokenFor(uid);
@@ -69,16 +69,31 @@ export function userDb(dbUrl, uid) {
     try {
       r = await fetch(`${dbUrl.replace(/\/$/, '')}/${segments.map(encodeURIComponent).join('/')}.json?auth=${encodeURIComponent(idToken)}`, {
         method, signal: AbortSignal.timeout(ms),
-        ...(data === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
+        headers: { ...headers, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        ...(data === undefined ? {} : { body: JSON.stringify(data) }),
       });
     } catch (_) { throw new UserDbError('DB_FAILED'); }
     if (r.status === 401 || r.status === 403) { _tokens.delete(uid); throw new UserDbError('DB_DENIED', r.status); }
+    if (r.status === 412) throw new UserDbError('DB_CONFLICT', 412);
     if (!r.ok) throw new UserDbError('DB_FAILED', r.status);
-    return r.json();
+    const value = await r.json();
+    if (!withEtag) return value;
+    const etag = r.headers.get('etag');
+    if (!etag) throw new UserDbError('DB_FAILED', r.status);
+    return { value, etag };
   }
   return {
     get:   (segments, ms = 6_000)       => send('GET',   segments, undefined, ms),
     push:  (segments, data, ms = 8_000) => send('POST',  segments, data, ms),
     patch: (segments, data, ms = 8_000) => send('PATCH', segments, data, ms),
+    /** Reads a record together with its version, for replaceIfUnchanged. */
+    getVersioned: (segments, ms = 5_000) => send('GET', segments, undefined, ms, { headers: { 'X-Firebase-ETag': 'true' }, withEtag: true }),
+    /** Writes only if the record did not change since getVersioned; otherwise throws DB_CONFLICT. */
+    replaceIfUnchanged: (segments, data, etag, ms = 8_000) => send('PUT', segments, data, ms, { headers: { 'if-match': etag } }),
+    /** Deletes exactly one shopping-list item. Any other path is refused before a request is made. */
+    removeItem: async (segments, ms = 8_000) => {
+      if (!Array.isArray(segments) || segments.length !== 4 || segments[0] !== 'groups' || segments[2] !== 'items') throw new UserDbError('INVALID_PATH');
+      return send('DELETE', segments, undefined, ms);
+    },
   };
 }

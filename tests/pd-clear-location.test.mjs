@@ -6,6 +6,7 @@
 // Runs the REAL clearLocation, deleteRecentLocation, _syncNearbyUI, _syncPdLocationUI,
 // pd cache helpers, _pdFetchPrices, _pdRefreshPrices and _renderPriceDetail extracted
 // from app.js into one shared scope (same pattern as pd-gps-feedback / pd-no-location).
+import './_freshness-globals.mjs';
 import { readFileSync } from 'fs';
 import * as pd from '../js/pd-location.js';
 // PROD-AUTH-002: _pdFetchPrices now depends on js/api-auth.js + the Firebase auth session.

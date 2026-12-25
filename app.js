@@ -11,6 +11,7 @@ import { bpSelectStrictCandidates } from './js/bp-strict.js';
 import { NEARBY_MODE_KEY, restoreNearbyMode, persistNearbyMode } from './js/nearby-state.js';
 import { REPORTS_PUBLIC_ROOT, isReportBarcode, isReportChainKey, newReportId, publicReportPath, buildPublicReport,
          sanitizePublicReports, buildCommunityWarnings as prBuildCommunityWarnings } from './js/price-reports.js';
+import { comparePrices, isOldPrice, summarizePrices, oldPriceLabel } from './js/price-freshness.js';
 import { INVITE_ROOT, INVITE_MSG, newInviteToken, inviteLink, parseInviteInput, inviteFromLocation, buildInviteRecord,
          inviteStatus, buildJoinUpdate, buildCreateUpdate, newGroupId } from './js/group-invites.js';
 import { selectFirebaseConfig } from './js/firebase-env.js';
@@ -33,7 +34,7 @@ const db  = getDatabase(app);
 // ── APP VERSION ────────────────────────────────────────────────────────────
 // Single source of truth for the frontend build. BUMP on every shipped fix so
 // "which build am I running?" is answerable from the UI (group/settings sheet).
-const APP_VERSION = '3.2.9';   // 2026-12: Smart Agent security hotfix — FS-AGENT-SEC-001/002/003/005, FS-AGENT-CACHE-001
+const APP_VERSION = '3.2.10';   // 2026-12: per-price freshness (FS-OPS-005-A), agent delete, stable beta
 
 // ── DEPARTMENT GROUPING (Stage 4) ──────────────────────────────────────────
 import { DEPARTMENTS, DEPT_OVERRIDES, DEPT_KEYWORDS, _normText, getItemDepartment } from './js/product-taxonomy.js';
@@ -46,7 +47,7 @@ function normalizeQtyForMode(mode) { return 1; } // always reset to 1 on mode sw
 function formatQty(item) {
   const mode    = getQtyMode(item);
   const qty     = item.qty || 1;
-  const qtyStr  = qty % 1 === 0 ? String(qty) : qty.toFixed(1);
+  const qtyStr  = typeof qty !== 'number' ? '1' : qty % 1 === 0 ? String(qty) : qty.toFixed(1);
   if (mode === 'kg') return `${qtyStr} ק״ג`;
   if (isProduceItem(item)) return `${qtyStr} יח׳`;
   return qtyStr;
@@ -218,8 +219,25 @@ let listSearchQuery = '';
 const STORES=['שופרסל','רמי לוי','ויקטורי','יינות ביתן','מחסני להב','אושר עד'];
 let activeStores=new Set(STORES);
 
-function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
-function _jsAttr(v){return JSON.stringify(v).replace(/"/g,'&quot;');}
+// Safe in HTML text and inside quoted attributes. For a value inside onclick="f(...)" use _jsAttr.
+function esc(s){return String(s===0?0:s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
+function _jsAttr(v){return JSON.stringify(v??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+// Value inside a quoted string of a click handler ('...'): everything except letters, digits, _ - and space
+// becomes a \uXXXX code, so data can never end the string. Ordinary ids are unchanged.
+function _jsq(v){return String(v??'').replace(/[^A-Za-z0-9_\- \u05D0-\u05EA]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));}
+// Family records are written by other devices: a damaged one must not stop the whole list from showing.
+function _cleanRecords(v){
+  const out={};
+  for(const [id,r] of Object.entries(v||{})){
+    if(!r||typeof r!=='object') continue;
+    const c={...r}, str=(o,k)=>{ if(o[k]!=null&&typeof o[k]!=='string') o[k]=typeof o[k]==='object'?'':String(o[k]); };
+    ['name','displayName','barcode','addedBy','addedByDisplayName','addedByAvatarValue','addedByAvatarEmoji','avatarValue','avatarEmoji'].forEach(k=>str(c,k));
+    ['qty','defaultQty'].forEach(k=>{ if(c[k]!=null) c[k]=Number(c[k])>0?Number(c[k]):1; });
+    if(c.attached&&typeof c.attached==='object'){ c.attached={...c.attached}; ['name','brand','size','image','barcode'].forEach(k=>str(c.attached,k)); } else if(c.attached) c.attached=null;
+    out[id]=c;
+  }
+  return out;
+}
 function showScreen(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active')}
 
 function saveLocal(){localStorage.setItem('fsl_v2',JSON.stringify({myName,myId,groupId,groupName}))}
@@ -729,7 +747,7 @@ function renderAvatars(){
         </div>`;
       }
       const e = m.avatarType==='cartoon'?(m.avatarEmoji||'🧑'):(m.avatarValue||name.charAt(0)||'?');
-      return `<div class="av" title="${esc(name)}">${e}</div>`;
+      return `<div class="av" title="${esc(name)}">${esc(e)}</div>`;
     }).join('');
   }
   // Update group pill member count
@@ -772,7 +790,7 @@ function renderQuickItems(){
   if(!pending.length){wrap.style.display='none';return;}
   wrap.style.display='flex';
   wrap.innerHTML = pending.map(i=>
-    `<button class="quick-chip" onclick="quickSearch('${esc(i.name)}')">${esc(i.name)}</button>`
+    `<button class="quick-chip" onclick="quickSearch(${_jsAttr(i.name||'')})">${esc(i.name)}</button>`
   ).join('');
 }
 
@@ -912,7 +930,7 @@ function _renderNearbyNoResults(q, data) {
       <div class="nnr-title">החנויות עדיין לא ממופות למיקום</div>
       <div class="nnr-sub">טרם בוצע גאוקוד לחנויות.<br>ניתן לחפש ללא סינון קרבה או לשנות מיקום.</div>
       <div class="nnr-actions">
-        <button class="nnr-btn primary" onclick="searchEverywhere(${JSON.stringify(q)})">🌍 חפש בכל הארץ</button>
+        <button class="nnr-btn primary" onclick="searchEverywhere(${_jsAttr(q)})">🌍 חפש בכל הארץ</button>
         <button class="nnr-btn ghost" onclick="openManualAddressModal()">📌 בחר מיקום אחר</button>
       </div>
     </div>`;
@@ -931,8 +949,8 @@ function _renderNearbyNoResults(q, data) {
     </div>
     <div class="nnr-actions">
       <button class="nnr-btn primary" onclick="increaseRadius()">🔭 הגדל רדיוס ל-${_nextRadius()} ק"מ</button>
-      ${approxCount > 0 ? `<button class="nnr-btn ghost" onclick="searchPricesWithApproximate(${JSON.stringify(q)})">📍 הצג גם מיקומים משוערים (${approxCount})</button>` : ''}
-      <button class="nnr-btn ghost" onclick="searchEverywhere(${JSON.stringify(q)})">🌍 חפש בכל הארץ</button>
+      ${approxCount > 0 ? `<button class="nnr-btn ghost" onclick="searchPricesWithApproximate(${_jsAttr(q)})">📍 הצג גם מיקומים משוערים (${approxCount})</button>` : ''}
+      <button class="nnr-btn ghost" onclick="searchEverywhere(${_jsAttr(q)})">🌍 חפש בכל הארץ</button>
       <button class="nnr-btn ghost" onclick="openManualAddressModal()">📌 בחר מיקום אחר</button>
     </div>
   </div>`;
@@ -1343,10 +1361,12 @@ async function _fetchNearby(barcode) {
           price:      parseFloat(p.displayPrice ?? p.price) || 0,
           distanceKm: p.distanceKm != null ? p.distanceKm : null,
           syncedAt:   p.syncedAt   || null,
-          isStale:    p.isStale    || false,
+          source:     p.source     || '',
+          fetchedAt:  p.fetchedAt  || null,
+          override:   p.override   || null,
         }))
         .filter(p => p.price > 0)
-        .sort((a, b) => a.price - b.price),
+        .sort((a, b) => comparePrices(a, b)),
     };
   } catch (_) { return null; }
 }
@@ -1378,7 +1398,7 @@ function _renderCityChips() {
   container.innerHTML = _selectedCities.map(city =>
     `<span class="city-chip">
        <span class="city-chip-label">${esc(city)}</span>
-       <button class="city-chip-x" onclick="_removeCityChip(${JSON.stringify(city)})" title="הסר">×</button>
+       <button class="city-chip-x" onclick="_removeCityChip(${_jsAttr(city)})" title="הסר">×</button>
      </span>`
   ).join('');
   if (input) input.placeholder = _selectedCities.length ? 'הוסף עיר נוספת...' : 'הוסף עיר...';
@@ -1451,7 +1471,7 @@ function _renderCitySuggestions(q) {
   panel.innerHTML = filtered.map((s, i) => {
     const label = _highlightMatch(esc(s.city), q);
     return `<div class="city-sug-item${i === _citySugFocusIdx ? ' focused' : ''}"
-                 onclick="_addCityChip(${JSON.stringify(s.city)})"
+                 onclick="_addCityChip(${_jsAttr(s.city)})"
                  data-idx="${i}">
                <span>${label}</span>
                <span class="city-sug-count">${s.count} סניף${s.count !== 1 ? 'ים' : ''}</span>
@@ -1584,7 +1604,9 @@ function _normalizeResults(results) {
         price:               parseFloat(p.displayPrice ?? p.price) || 0,
         unit:                p.unit || '',
         source:              p.source || '',
-        isStale:             p.isStale || false,
+        override:            p.override || null,
+        syncedAt:            p.syncedAt || null,
+        fetchedAt:           p.fetchedAt || null,
         approximateLocation: p.approximateLocation === true,
       }))
       .filter(sp => sp.price > 0 && sp.store);
@@ -1619,10 +1641,11 @@ function _buildChainGroups(deduped, query) {
         p => p.product.name.trim().toLowerCase() === product.name.trim().toLowerCase()
       );
       if (!existing) {
-        map.get(chain).products.push({ product, score, chainPrice: sp.price, unit: sp.unit });
-      } else if (sp.price < existing.chainPrice) {
+        map.get(chain).products.push({ product, score, chainPrice: sp.price, unit: sp.unit, row: sp });
+      } else if (comparePrices(sp, existing.row) < 0) {   // current before old, then cheapest
         existing.chainPrice = sp.price;
         existing.unit = sp.unit;
+        existing.row  = sp;
       }
     });
   });
@@ -1698,7 +1721,8 @@ function _renderChainGroups() {
   let html = '';
   filtered.forEach(group => {
     const meta = CHAIN_META[group.name] || { color: '#7d8590', bg: '#161b22' };
-    const prices = group.products.map(p => p.chainPrice).filter(Boolean);
+    // Old prices are shown with a warning but never set the "from" price or a cheap/expensive badge.
+    const prices = group.products.filter(p => !isOldPrice(p.row)).map(p => p.chainPrice).filter(Boolean);
     const minP = prices.length ? Math.min(...prices) : null;
     const maxP = prices.length ? Math.max(...prices) : null;
 
@@ -1713,11 +1737,11 @@ function _renderChainGroups() {
 
     group.products.forEach((item, i) => {
       const { product, chainPrice, unit } = item;
-      const isBest  = chainPrice && prices.length > 1 && chainPrice === minP;
-      const isWorst = chainPrice && prices.length > 1 && chainPrice === maxP && maxP !== minP;
-      const safeChain = esc(group.name).replace(/'/g, "\\'");
+      const isOld   = isOldPrice(item.row);
+      const isBest  = !isOld && chainPrice && prices.length > 1 && chainPrice === minP;
+      const isWorst = !isOld && chainPrice && prices.length > 1 && chainPrice === maxP && maxP !== minP;
 
-      html += `<div class="pc2" onclick="openProductModal('${safeChain}',${i})"
+      html += `<div class="pc2" onclick="openProductModal(${_jsAttr(group.name)},${i})"
           style="border-color:${meta.color}33">
         ${isBest  ? `<div class="pc2-badge">🏆 זול</div>` : ''}
         ${isWorst ? `<div class="pc2-badge worst">יקר</div>` : ''}
@@ -1728,6 +1752,7 @@ function _renderChainGroups() {
         ${product.brand ? `<div class="pc2-brand">${esc(product.brand)}</div>` : ''}
         <div class="pc2-price">${chainPrice ? `₪${chainPrice.toFixed(2)}` : '—'}</div>
         ${unit ? `<div class="pc2-unit">${esc(unit)}</div>` : ''}
+        ${chainPrice ? oldPriceBadge(item.row) : ''}
       </div>`;
     });
 
@@ -1745,9 +1770,8 @@ function _updateFdChains() {
   if (!container) return;
   container.innerHTML = _chainGroups.map(g => {
     const meta = CHAIN_META[g.name] || { color: '#7d8590' };
-    const safe = esc(g.name).replace(/'/g, "\\'");
     return `<button class="fd-chip" data-chain="${esc(g.name)}"
-      onclick="fdToggleChain(this,'${safe}')">${esc(g.name)}</button>`;
+      onclick="fdToggleChain(this,${_jsAttr(g.name)})">${esc(g.name)}</button>`;
   }).join('');
 }
 
@@ -1867,9 +1891,8 @@ function _renderProductModal() {
   // Cross-chain prices sorted cheapest first (one entry per chain from search results)
   const allPrices = product.stores
     .filter(s => s.price > 0)
-    .sort((a, b) => a.price - b.price);
-  const minPrice = allPrices.length ? allPrices[0].price : null;
-  const maxPrice = allPrices.length ? allPrices[allPrices.length - 1].price : null;
+    .sort((a, b) => comparePrices(a, b));
+  const { min: minPrice, max: maxPrice } = summarizePrices(allPrices);   // current prices only
 
   // Price spread header
   const modalSpread = (allPrices.length > 1 && maxPrice > minPrice)
@@ -1883,14 +1906,14 @@ function _renderProductModal() {
 
   const pricesHtml = allPrices.length
     ? modalSpread + allPrices.map(s => {
-        const isBest = s.price === minPrice;
+        const isBest = s.price === minPrice && !isOldPrice(s);
         const m2 = CHAIN_META[s.store] || { color: '#7d8590' };
         // Show storeName (sub-brand) when available and different from chain name
         const label = (s.storeName && s.storeName !== s.store) ? esc(s.storeName) : esc(s.store);
         const metaParts = [];
         if (s.city) metaParts.push(esc(s.city));
-        if (s.distanceKm != null) metaParts.push(`📍 ${s.distanceKm} ק"מ`);
-        const staleBadge   = s.isStale           ? `<span style="font-size:9px;color:var(--red);margin-right:3px">⚠ ישן</span>` : '';
+        if (s.distanceKm != null) metaParts.push(`📍 ${esc(s.distanceKm)} ק"מ`);
+        const staleBadge   = oldPriceBadge(s);
         const approxBadge  = s.approximateLocation ? `<span class="approx-badge">📍 מיקום משוער</span>` : '';
         return `<div class="spr${isBest ? ' best' : ''}">
           <div style="flex:1;min-width:0">
@@ -1958,11 +1981,11 @@ function _renderProductModal() {
       }
       el.innerHTML = data.results.slice(0, 12).map((r, i) => {
         const meta      = CHAIN_META[r.chainName] || { color: '#7d8590' };
-        const isBest    = i === 0;
+        const isBest    = i === 0 && !isOldPrice(r);
         const name      = r.storeName || `סניף ${r.storeId}`;
         const subName   = r.subChainName && r.subChainName !== r.chainName ? r.subChainName : '';
         const addrLine  = [subName, r.address].filter(Boolean).join(' · ');
-        const age       = r.syncedAt
+        const age       = r.syncedAt && !isOldPrice(r)
           ? Math.round((Date.now() - new Date(r.syncedAt).getTime()) / 3600000) + 'ש׳'
           : '';
         return `<div class="city-row${isBest ? ' best' : ''}">
@@ -1976,7 +1999,7 @@ function _renderProductModal() {
           <div class="city-right">
             <div class="city-price">₪${r.price.toFixed(2)}</div>
             <div class="city-meta">סניף ${esc(String(r.storeId))}${age ? ' · ' + age : ''}</div>
-            ${r.isStale ? `<div class="city-stale">⚠ ישן</div>` : ''}
+            ${oldPriceBadge(r)}
           </div>
         </div>`;
       }).join('');
@@ -2000,9 +2023,9 @@ function _renderProductModal() {
         }
         el.innerHTML = data.results.slice(0, 10).map((r, i) => {
           const meta   = CHAIN_META[r.chainName] || { color: '#7d8590' };
-          const isBest = i === 0;
+          const isBest = i === 0 && !isOldPrice(r);
           const name   = r.storeName || `סניף ${r.storeId}`;
-          const age    = r.syncedAt
+          const age    = r.syncedAt && !isOldPrice(r)
             ? Math.round((Date.now() - new Date(r.syncedAt).getTime()) / 3600000) + 'ש׳'
             : '';
           return `<div class="nb-row${isBest ? ' best' : ''}">
@@ -2014,8 +2037,8 @@ function _renderProductModal() {
             </div>
             <div class="nb-right">
               <div class="nb-price">₪${r.price.toFixed(2)}</div>
-              <div class="nb-dist">${r.distanceKm} ק"מ${age ? ' · ' + age : ''}</div>
-              ${r.isStale ? `<div class="nb-stale">⚠ ישן</div>` : ''}
+              <div class="nb-dist">${esc(r.distanceKm)} ק"מ${age ? ' · ' + age : ''}</div>
+              ${oldPriceBadge(r)}
             </div>
           </div>`;
         }).join('');
@@ -2035,7 +2058,7 @@ window._pmAddToList = function() {
   if (existing) {
     const newQty = (existing.qty || 1) + 1;
     update(ref(db, `groups/${groupId}/items/${existing.id}`), { qty: newQty });
-    toast(`➕ ${esc(name)} × ${newQty}`);
+    toast(`➕ ${name} × ${newQty}`);
     closeProductModal();
     return;
   }
@@ -2053,7 +2076,7 @@ window._pmAddToList = function() {
     addedAt: Date.now(), ts: Date.now(),
   });
   if (typeof logActivity === 'function') logActivity('item_added', newRef.key, name);
-  toast(`✅ ${esc(name)} נוסף לרשימה`);
+  toast(`✅ ${name} נוסף לרשימה`);
   closeProductModal();
 };
 
@@ -2078,22 +2101,23 @@ function showProductPrices(product){
 
   // Build price map
   const priceMap = {};
-  product.stores.forEach(s => { priceMap[s.store] = s.price; });
+  product.stores.forEach(s => { if (!priceMap[s.store] || comparePrices(s, priceMap[s.store]) < 0) priceMap[s.store] = s; });
 
-  const relevantPrices = relevant.map(s => ({store:s, price:priceMap[s]||null}));
-  const withPrice = relevantPrices.filter(r=>r.price!==null);
+  const relevantPrices = relevant.map(s => ({store:s, price:priceMap[s]?.price||null, old:!!priceMap[s] && isOldPrice(priceMap[s]), row:priceMap[s]}));
+  const withPrice = relevantPrices.filter(r=>r.price!==null && !r.old);
   const minPrice = withPrice.length ? Math.min(...withPrice.map(r=>r.price)) : null;
   const maxPrice = withPrice.length ? Math.max(...withPrice.map(r=>r.price)) : null;
   const savings = (minPrice && maxPrice && maxPrice>minPrice) ? (maxPrice-minPrice).toFixed(2) : null;
 
   const pricesHTML = relevantPrices.map(r => {
-    const isBest = r.price!==null && r.price===minPrice && withPrice.length>1;
-    const isWorst = r.price!==null && r.price===maxPrice && withPrice.length>1 && r.price!==minPrice;
+    const isBest = r.price!==null && !r.old && r.price===minPrice && withPrice.length>1;
+    const isWorst = r.price!==null && !r.old && r.price===maxPrice && withPrice.length>1 && r.price!==minPrice;
     const storeKey = r.store.replace(/\s/g,'_');
     if (r.price !== null) {
       return `<div class="spr${isBest?' best':''}">
         <span class="spr-name">${r.store}</span>
         <span style="display:flex;align-items:center;gap:5px">
+          ${oldPriceBadge(r.row)}
           ${isBest?'<span class="best-badge">הכי זול 🏆</span>':''}
           ${isWorst?'<span style="font-size:9px;background:rgba(248,113,113,.15);color:var(--red);border-radius:4px;padding:1px 5px;font-weight:700">הכי יקר</span>':''}
           <span class="spr-price">₪${r.price.toFixed(2)}</span>
@@ -2127,7 +2151,7 @@ function showProductPrices(product){
   <div class="compare-card">
     <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px">
       ${product.image
-        ? `<img class="product-img" src="${product.image}" onerror="this.style.display='none'" loading="lazy">`
+        ? `<img class="product-img" src="${esc(product.image)}" onerror="this.style.display='none'" loading="lazy">`
         : `<div class="product-img-placeholder">🛍</div>`}
       <div>
         <div style="font-size:14px;font-weight:700">${esc(product.name)}</div>
@@ -2152,7 +2176,7 @@ function showProductPrices(product){
   </div>
 
   <div style="padding:8px 0 4px;font-size:11px;color:var(--muted);text-align:center">
-    מחירים בזמן אמת מהאתרים הרשמיים • עודכן כעת
+    מחירים מהאתרים הרשמיים של הרשתות. מחיר ישן מסומן בתאריך העדכון שלו
   </div>`;
 
   wrap.innerHTML = html;
@@ -2176,8 +2200,8 @@ window.saveManualPrice = function(storeName, inputId) {
   if (!selectedProduct) return;
   // Add to product stores
   const existing = selectedProduct.stores.find(s => s.store === storeName);
-  if (existing) existing.price = val;
-  else selectedProduct.stores.push({ store: storeName, price: val, unit: '' });
+  if (existing) { existing.price = val; existing.source = 'manual'; }
+  else selectedProduct.stores.push({ store: storeName, price: val, unit: '', source: 'manual' });
   showProductPrices(selectedProduct);
   toast('💰 מחיר נשמר!');
 };
@@ -2197,7 +2221,7 @@ function renderManualFallback(query, product){
 
   // Product header with image
   const imgHTML = (product?.image)
-    ? `<img class="product-img" src="${product.image}" onerror="this.style.display='none'" loading="lazy">`
+    ? `<img class="product-img" src="${esc(product.image)}" onerror="this.style.display='none'" loading="lazy">`
     : `<div class="product-img-placeholder">🛍</div>`;
 
   const name    = product?.name  || query;
@@ -2220,7 +2244,7 @@ function renderManualFallback(query, product){
       📝 לא נמצאו מחירים רשמיים — הכנס ידנית:
     </div>
     <div class="store-prices">${storeInputs}</div>
-    <button onclick="saveManualPrices('${query.replace(/'/g,"\'")}')" 
+    <button onclick="saveManualPrices(${_jsAttr(query)})" 
       style="margin-top:10px;width:100%;background:var(--accent);color:#fff;border:none;
         border-radius:10px;padding:10px;font-family:'Rubik',sans-serif;font-size:14px;font-weight:700;cursor:pointer;">
       💾 שמור מחירים
@@ -2250,7 +2274,7 @@ window.openMembers=function(){
   document.getElementById('modal-code').textContent=groupId;
   document.getElementById('members-list').innerHTML=dedupMembers(Object.values(members)).map(m=>`
     <div class="member-row">
-      <div class="member-av">${m.name.charAt(0)}</div>
+      <div class="member-av">${esc((m.name||m.displayName||'?').charAt(0))}</div>
       <div><div class="member-name">${esc(m.name)}</div>
         <div class="member-sub">${m.id===myId?'👤 זה אתה':'חבר קבוצה'}</div></div>
     </div>`).join('');
@@ -2493,10 +2517,10 @@ function updateProfilePreview() {
   const wrap = document.getElementById('profile-preview-wrap');
   const content = document.getElementById('profile-preview-content');
   if (_profileAvatar.type === 'photo') {
-    content.innerHTML = `<img src="${_profileAvatar.value}" style="width:100%;height:100%;object-fit:cover;border-radius:50%">`;
+    content.innerHTML = `<img src="${esc(_profileAvatar.value)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%">`;
   } else {
     const e = _profileAvatar.type==='cartoon' ? _profileAvatar.emoji : _profileAvatar.value;
-    content.innerHTML = `<span style="font-size:38px">${e}</span>`;
+    content.innerHTML = `<span style="font-size:38px">${esc(e)}</span>`;
   }
 }
 
@@ -2618,10 +2642,10 @@ async function compressImageToBlob(file, maxPx) {
 // ══════════════════════════════════════════════════
 function renderAvatar(avatarType, avatarValue, avatarEmoji, size=18) {
   if (avatarType === 'photo' && avatarValue) {
-    return `<div class="item-av" style="width:${size}px;height:${size}px"><img src="${avatarValue}"></div>`;
+    return `<div class="item-av" style="width:${size}px;height:${size}px"><img src="${esc(avatarValue)}"></div>`;
   }
   const e = avatarType==='cartoon' ? (avatarEmoji||'🧑') : (avatarValue||'👤');
-  return `<div class="item-av" style="width:${size}px;height:${size}px;font-size:${size-4}px">${e}</div>`;
+  return `<div class="item-av" style="width:${size}px;height:${size}px;font-size:${size-4}px">${esc(e)}</div>`;
 }
 
 // ══════════════════════════════════════════════════
@@ -2642,7 +2666,7 @@ function itemHTML(item, suppressDrag = false) {
   const avatarValue = addedMember?.avatarValue || item.addedByAvatarValue || '👤';
   const avatarEmoji = addedMember?.avatarEmoji || item.addedByAvatarEmoji || null;
 
-  const boughtBtn = isFavTab ? '' : `<button class="${item.bought?'bought-tag':'pending-tag'}" onclick="toggleBought('${item.id}')" aria-pressed="${item.bought?'true':'false'}" aria-label="${item.bought?'בטל סימון — נקנה':'סמן כמוצר שנקנה'}">${item.bought?'החזר לעגלה':'קניתי'}</button>`;
+  const boughtBtn = isFavTab ? '' : `<button class="${item.bought?'bought-tag':'pending-tag'}" onclick="toggleBought('${_jsq(item.id)}')" aria-pressed="${item.bought?'true':'false'}" aria-label="${item.bought?'בטל סימון — נקנה':'סמן כמוצר שנקנה'}">${item.bought?'החזר לעגלה':'קניתי'}</button>`;
 
   // ── Product attachment tile (replaces check-btn) ──
   const at = item.attached;
@@ -2653,7 +2677,7 @@ function itemHTML(item, suppressDrag = false) {
     const iconHtml = at.image
       ? `<img class="ip-tile-img" src="${esc(at.image)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='block'"><span class="ip-tile-icon" style="display:none">${_ipEmoji(item.name)}</span>`
       : `<span class="ip-tile-icon">${_ipEmoji(item.name)}</span>`;
-    const _encId       = item.id;
+    const _encId       = _jsq(item.id);
     const _encImg      = encodeURIComponent(at.image||'').replace(/'/g,'%27');
     const _encAtName   = encodeURIComponent(at.name||'').replace(/'/g,'%27');
     const _encAtBrand  = encodeURIComponent(at.brand||'').replace(/'/g,'%27');
@@ -2663,16 +2687,16 @@ function itemHTML(item, suppressDrag = false) {
       ? `<button class="ip-enlarge-btn" onclick="openIpPreview('${_encId}','${_encImg}','${_encAtName}','${_encAtBrand}','${_encAtSize}','${_encItemName}',event)" title="הגדל תמונה" aria-label="הגדל תמונה">🔍</button>`
       : '';
     ipTile = `<div class="ip-tile-wrap">
-      <button class="ip-tile has-product" onclick="openBrandPicker('attach','${item.id}','${encodeURIComponent(item.name||'').replace(/'/g,'%27')}')" title="${label}">
+      <button class="ip-tile has-product" onclick="openBrandPicker('attach','${_jsq(item.id)}','${encodeURIComponent(item.name||'').replace(/'/g,'%27')}')" title="${label}">
         ${iconHtml}
         <span class="ip-tile-label">${label}</span>
         ${sub ? `<span class="ip-tile-sub">${sub}</span>` : ''}
       </button>
       ${_enlargeBtn}
-      <button class="ip-clear-btn" onclick="clearItemProduct('${item.id}',event)" title="הסר מוצר">✕</button>
+      <button class="ip-clear-btn" onclick="clearItemProduct('${_jsq(item.id)}',event)" title="הסר מוצר">✕</button>
     </div>`;
   } else if (!isFavTab) {
-    ipTile = `<button class="ip-tile" onclick="openBrandPicker('attach','${item.id}','${encodeURIComponent(item.name||'').replace(/'/g,'%27')}')" title="בחר מוצר ספציפי">
+    ipTile = `<button class="ip-tile" onclick="openBrandPicker('attach','${_jsq(item.id)}','${encodeURIComponent(item.name||'').replace(/'/g,'%27')}')" title="בחר מוצר ספציפי">
       <span class="ip-tile-icon">${_ipEmoji(item.name)}</span>
       <span class="ip-tile-label" style="color:var(--muted)">בחר מוצר</span>
     </button>`;
@@ -2683,13 +2707,13 @@ function itemHTML(item, suppressDrag = false) {
   const barcode = item.barcode || item.attached?.barcode || '';
   const hasPriceSource = !isFavTab && !item.bought && barcode && isValidBarcode(barcode);
   const priceChipHTML = hasPriceSource
-    ? `<div class="price-chip-area" id="price-chip-${item.id}"><div class="price-chip-shimmer"></div></div>`
+    ? `<div class="price-chip-area" id="price-chip-${esc(item.id)}"><div class="price-chip-shimmer"></div></div>`
     : '';
 
   const dragHandle = (!suppressDrag && !isFavTab && !item.bought && curTab === 'all' && !listSearchQuery)
     ? `<div class="drag-handle" title="גרור לשינוי סדר">⠿</div>` : '';
 
-  return `<div class="item-card${(!isFavTab&&item.bought)?' bought':''}${item.fav?' fav':''}" data-id="${item.id}">
+  return `<div class="item-card${(!isFavTab&&item.bought)?' bought':''}${item.fav?' fav':''}" data-id="${esc(item.id)}">
     ${ipTile}
     <div class="item-body">
       <div class="item-name">${esc(item.name)}</div>
@@ -2699,11 +2723,11 @@ function itemHTML(item, suppressDrag = false) {
         ${item.checkedByUserId && item.bought ? `<span class="item-by-name" style="margin-right:5px">· ✅ ${esc(members[item.checkedByUserId]?.displayName || 'מישהו')}</span>` : ''}
       </div>
       <div class="qty-row">
-        <button class="qty-btn" onclick="changeQty('${item.id}',-1)">−</button>
+        <button class="qty-btn" onclick="changeQty('${_jsq(item.id)}',-1)">−</button>
         <span class="qty-num">${formatQty(item)}</span>
-        <button class="qty-btn" onclick="changeQty('${item.id}',1)">+</button>
+        <button class="qty-btn" onclick="changeQty('${_jsq(item.id)}',1)">+</button>
         ${isProduceItem(item) ? `<span class="qty-mode-toggle">
-          <button class="qty-mode-btn${getQtyMode(item)==='unit'?' active':''}" onclick="setQtyMode('${item.id}','unit')">יח׳</button><button class="qty-mode-btn${getQtyMode(item)==='kg'?' active':''}" onclick="setQtyMode('${item.id}','kg')">ק״ג</button>
+          <button class="qty-mode-btn${getQtyMode(item)==='unit'?' active':''}" onclick="setQtyMode('${_jsq(item.id)}','unit')">יח׳</button><button class="qty-mode-btn${getQtyMode(item)==='kg'?' active':''}" onclick="setQtyMode('${_jsq(item.id)}','kg')">ק״ג</button>
         </span>` : ''}
       </div>
       ${priceChipHTML}
@@ -2711,12 +2735,12 @@ function itemHTML(item, suppressDrag = false) {
     ${boughtBtn}
     <div class="item-acts">
       <button class="fav-star-btn${isFavSaved?' starred':''}"
-        onclick="toggleSavedFavorite('${item.id}','${esc(item.name)}','${item.barcode||''}')"
+        onclick="toggleSavedFavorite('${_jsq(item.id)}',${_jsAttr(item.name||'')},'${_jsq(item.barcode)}')"
         aria-pressed="${isFavSaved?'true':'false'}"
         aria-label="${isFavSaved?'הסר ממועדפים':'הוסף למועדפים'}"
         title="${isFavSaved?'הסר ממועדפים':'שמור במועדפים'}"
       >${isFavSaved?'⭐':'☆'}</button>
-      <button class="act-btn del" onclick="deleteItem('${item.id}')">🗑️</button>
+      <button class="act-btn del" onclick="deleteItem('${_jsq(item.id)}')" aria-label="מחק מהרשימה: ${esc(item.name)}" title="מחק מהרשימה">🗑️</button>
     </div>
     ${dragHandle}
   </div>`;
@@ -2847,7 +2871,7 @@ function renderActivityFeed(activityData) {
     const av = renderAvatar(m.avatarType||a.avatarType||'emoji', m.avatarValue||a.avatarValue||'👤', m.avatarEmoji, 20);
     return `<div class="act-item">
       ${av}
-      <span><b>${esc(m.displayName||a.displayName||'מישהו')}</b> ${typeLabel[a.type]||a.type} <b>${esc(a.itemName||'')}</b></span>
+      <span><b>${esc(m.displayName||a.displayName||'מישהו')}</b> ${esc(typeLabel[a.type]||a.type)} <b>${esc(a.itemName||'')}</b></span>
     </div>`;
   }).join('');
 }
@@ -2935,6 +2959,7 @@ function renderBasketResults(data, totalItems) {
   }
 
   results.forEach(r => {
+    const priceWarn = _bcPriceWarnings(r);
     const isBest = bestFullBasket && r.storeId === bestFullBasket.storeId && r.chainId === bestFullBasket.chainId;
     const completePct = Math.round((r.availableItems / totalItems) * 100);
     html += `<div class="basket-result-card${isBest?' best':''}">
@@ -2944,12 +2969,13 @@ function renderBasketResults(data, totalItems) {
       </div>
       <div style="display:flex;align-items:baseline;gap:6px">
         <div class="basket-total">₪${r.total.toFixed(2)}</div>
-        ${r.distanceKm ? `<span class="distance-label">📍 ${r.distanceKm} ק"מ</span>` : ''}
+        ${r.distanceKm ? `<span class="distance-label">📍 ${esc(r.distanceKm)} ק"מ</span>` : ''}
       </div>
       <div class="basket-meta">
         <span>✅ ${r.availableItems}/${totalItems} פריטים (${completePct}%)</span>
         ${r.city ? `<span>🏙 ${esc(r.city)}</span>` : ''}
       </div>
+      ${priceWarn ? `<div><span class="old-price-badge">⚠ סל לא מאומת: ${priceWarn}</span></div>` : ''}
       ${(Array.isArray(r.missingItems) ? r.missingItems.length : (r.missingItems||0)) > 0 ? `<div class="basket-missing">חסרים ${Array.isArray(r.missingItems) ? r.missingItems.length : r.missingItems} פריטים</div>` : ''}
       <div class="basket-items-mini">
         ${(r.items||[]).slice(0,4).map(i => `
@@ -3666,7 +3692,7 @@ window.openIpPreview = function(itemId, imageUrl, name, brand, size, encodedItem
     _fetchPricesForBarcode(barcode).then(result => {
       if (!document.getElementById('ip-preview-overlay')?.classList.contains('show')) return;
       if (!result?.prices?.length) return;
-      const best = result.prices[0];
+      const best = [...result.prices].sort((a, b) => comparePrices(a, b))[0];
       const p = best.displayPrice || best.price;
       if (!p) return;
       const chainLabel = best.chainName || best.storeName || '';
@@ -3684,7 +3710,7 @@ window.openIpPreview = function(itemId, imageUrl, name, brand, size, encodedItem
         row.hidden = false;
         row.dataset.family = result.prices.some(r => r && r.source === 'manual') ? '1' : '0';   // BC-23D
         const moreEl = row.querySelector('.ip-preview-price-more');
-        if (moreEl) moreEl.textContent = chainCount > 1 ? `מתוך ${chainCount} רשתות` : '';
+        if (moreEl) moreEl.textContent = oldPriceLabel(best) || (chainCount > 1 ? `מתוך ${chainCount} רשתות` : '');
       }
     }).catch(() => {});
   }
@@ -3728,7 +3754,7 @@ window.addItem = function() {
   if (existing) {
     const newQty = (existing.qty || 1) + 1;
     update(ref(db, `groups/${groupId}/items/${existing.id}`), { qty: newQty });
-    toast(`➕ ${esc(name)} × ${newQty}`);
+    toast(`➕ ${name} × ${newQty}`);
     input.value = '';
     return;
   }
@@ -4048,6 +4074,12 @@ function withClientTimeout(promise, ms, label = '') {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+// ── OLD PRICE BADGE (FS-OPS-005-A) — visible warning with the price's own date; '' when current ──
+function oldPriceBadge(p) {
+  const label = oldPriceLabel(p);
+  return label ? `<span class="old-price-badge">⚠ ${label}</span>` : '';
+}
+
 // ── SOURCE BADGE ──
 function sourceBadge(source, submittedBy) {
   if (source==='official')     return '<span class="badge-official">✅ רשמי</span>';
@@ -4129,7 +4161,7 @@ function buildDisplayPrices(layers) {
     const k = (p.storeName && p.storeName !== p.chainName)
       ? p.storeName
       : `${p.chainName || ''}_${p.storeId || ''}`;
-    if (!storeNameMap[k] || p.displayPrice < storeNameMap[k].displayPrice) {
+    if (!storeNameMap[k] || comparePrices(p, storeNameMap[k]) < 0) {
       storeNameMap[k] = p;
     }
   });
@@ -4148,17 +4180,9 @@ function buildDisplayPrices(layers) {
   // Add manual only for chains without official or proxy
   manual.filter(p => !coveredChains.has(p.chainName||p.storeName||'')).forEach(p => result.push(p));
 
-  // Sort: cheapest first, deterministic tie-breakers (distance, then store key)
-  // so equal prices never reshuffle between renders / pagination pages.
-  result.sort((a,b) => {
-    const pa = a.displayPrice ?? a.price ?? Infinity;
-    const pb = b.displayPrice ?? b.price ?? Infinity;
-    if (pa !== pb) return pa - pb;
-    const da = a.distanceKm ?? Infinity, db = b.distanceKm ?? Infinity;
-    if (da !== db) return da - db;
-    const ka = `${a.chainId||''}_${a.storeId||''}`, kb = `${b.chainId||''}_${b.storeId||''}`;
-    return ka < kb ? -1 : ka > kb ? 1 : 0;
-  });
+  // Sort: current prices before old ones, then cheapest, with deterministic tie-breakers
+  // (distance, then store key) so equal prices never reshuffle between renders / pages.
+  result.sort((a, b) => comparePrices(a, b));
 
   // Attach community warnings (reports only as signal, never as price)
   const warnings = buildCommunityWarnings(reports, official);
@@ -4179,13 +4203,13 @@ function renderPriceRow(p, isFirst, total, warnings) {
     ? p.storeName
     : chainDisplay || p.storeName || p.store || '';
   const chainKey = `${p.chainId||chainDisplay.replace(/\s/g,'_')}_${p.storeId||'0'}`;
-  const isBest = isFirst && total > 1;
+  const isBest = isFirst && total > 1 && !isOldPrice(p);   // an old price is never "the cheapest"
   const badge = sourceBadge(p.sourceDisplay||p.source, p.submittedByDisplayName);
 
   let submittedLine = '';
   if ((p.source==='manual'||p.sourceDisplay==='manual') && p.submittedByDisplayName) {
     const av = p.submittedByAvatarValue||'👤';
-    submittedLine = `<div class="submitted-by"><div class="submitted-av">${av}</div><span>${esc(p.submittedByDisplayName)}</span></div>`;
+    submittedLine = `<div class="submitted-by"><div class="submitted-av">${esc(av)}</div><span>${esc(p.submittedByDisplayName)}</span></div>`;
   }
 
   let overrideLine = '';
@@ -4193,7 +4217,7 @@ function renderPriceRow(p, isFirst, total, warnings) {
     overrideLine = `<div style="font-size:10px;color:var(--muted);margin-top:1px">
       <span class="spr-official-struck">₪${p.price.toFixed(2)}</span>
       <span style="color:var(--blue)"> → ₪${p.displayPrice.toFixed(2)} (תיקון אישי)</span>
-      <button onclick="event.stopPropagation();removeOverride('${chainKey}','${esc(store)}')"
+      <button onclick="event.stopPropagation();removeOverride('${_jsq(chainKey)}',${_jsAttr(store||'')})"
         style="background:transparent;border:none;color:var(--red);cursor:pointer;font-size:10px;margin-right:6px">✕ בטל</button>
     </div>`;
   }
@@ -4222,15 +4246,13 @@ function renderPriceRow(p, isFirst, total, warnings) {
   const metaParts = [];
   const _addrLine = storeAddressLine(p);
   if (_addrLine) metaParts.push(esc(_addrLine));
-  if (p.distanceKm != null) metaParts.push(`📍 ${p.distanceKm} ק"מ`);
+  if (p.distanceKm != null) metaParts.push(`📍 ${esc(p.distanceKm)} ק"מ`);
   const metaLine = metaParts.length
     ? `<div style="font-size:10px;color:var(--muted);margin-top:1px">${metaParts.join(' · ')}</div>`
     : '';
 
-  // Freshness badge — only flag stale rows (fresh rows are silent = default)
-  const staleBadge = p.isStale
-    ? `<span style="font-size:9px;color:var(--red);background:rgba(248,113,113,.1);padding:1px 5px;border-radius:4px">⚠ ישן</span>`
-    : '';
+  // Freshness badge — only flag old rows (current rows are silent = default)
+  const staleBadge = oldPriceBadge(p);
 
   // Cache row data for the store-detail panel (safe index reference, no inline
   // JSON) so the row is tappable → opens existing openStoreDetail.
@@ -4319,9 +4341,8 @@ window.showProductPricesEnhanced = async function(product) {
   const missing = STORE_LIST_ALL.filter(s=>!coveredChains.has(s));
 
   // Price spread header — shows ₪min → ₪max + potential saving
-  const minP = displayRows.length ? displayRows[0].displayPrice : null;
-  const maxP = displayRows.length ? displayRows[displayRows.length-1].displayPrice : null;
-  const spreadHTML = (displayRows.length > 1 && maxP > minP) ? `
+  const { min: minP, max: maxP } = summarizePrices(displayRows);   // current prices only
+  const spreadHTML = (minP != null && maxP > minP) ? `
     <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--card2);border-radius:10px;margin-bottom:10px;flex-wrap:wrap">
       <span style="font-size:13px;font-weight:900;color:var(--green)">₪${minP.toFixed(2)}</span>
       <span style="color:var(--muted);font-size:13px">→</span>
@@ -4352,14 +4373,15 @@ window.showProductPricesEnhanced = async function(product) {
     return `<div style="margin-top:12px;border:1.5px dashed var(--border);border-radius:13px;
         padding:12px;background:var(--card2)">
         <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:6px">
-          ${displayRows.length ? '🔭 הזול ביותר מחוץ לאזור שלך' : `אין מחירים בטווח ${_nearbyRadius} ק"מ · הזול ביותר מחוץ לאזור:`}
+          ${displayRows.length ? '🔭 הזול ביותר מחוץ לאזור שלך' : `אין מחירים בטווח ${_nearbyRadius} ק"מ · ${isOldPrice(outsideCard) ? 'מחיר מחוץ לאזור' : 'הזול ביותר מחוץ לאזור'}:`}
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span style="font-size:15px;font-weight:900;color:var(--accent)">₪${(outsideCard.displayPrice ?? outsideCard.price).toFixed(2)}</span>
           <span style="font-size:13px;font-weight:700">${esc(oName)}${oCity}</span>
+          ${oldPriceBadge(outsideCard)}
         </div>
         <div style="font-size:11px;color:var(--muted);margin-top:3px">
-          ${outsideCard.distanceKm != null ? `${outsideCard.distanceKm} ק"מ ממך — מחוץ לרדיוס ${_nearbyRadius} ק"מ` : 'מחוץ לאזור הנבחר'}
+          ${outsideCard.distanceKm != null ? `${esc(outsideCard.distanceKm)} ק"מ ממך — מחוץ לרדיוס ${_nearbyRadius} ק"מ` : 'מחוץ לאזור הנבחר'}
         </div>
       </div>`;
   })() : '';
@@ -4391,7 +4413,7 @@ window.showProductPricesEnhanced = async function(product) {
         <span style="display:flex;align-items:center;gap:5px;direction:ltr">
           <span class="ps-currency">₪</span>
           <input type="number" id="mp-${s.replace(/\s/g,'_')}" placeholder="0.00" step="0.01" min="0" class="ps-input">
-          <button onclick="saveSingleManualPrice('${s}','mp-${s.replace(/\s/g,'_')}','${barcode}','${esc(product.name||'')}')"
+          <button onclick="saveSingleManualPrice('${s}','mp-${s.replace(/\s/g,'_')}','${_jsq(barcode)}',${_jsAttr(product.name||'')})"
             style="background:var(--accent);color:#fff;border:none;border-radius:7px;padding:4px 10px;font-family:'Rubik',sans-serif;font-size:11px;font-weight:700;cursor:pointer">שמור</button>
         </span>
       </div>`).join('')}
@@ -4851,10 +4873,10 @@ function updatePeAvatarPreview() {
 
   if (_peAvatar.type === 'photo' && _peAvatar.value) {
     const src = _peAvatar.value;
-    content.innerHTML = `<img src="${src}" style="width:100%;height:100%;object-fit:cover;border-radius:50%">`;
+    content.innerHTML = `<img src="${esc(src)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%">`;
   } else {
     const e = _peAvatar.type === 'cartoon' ? (_peAvatar.emoji || '🧑') : (_peAvatar.value || '🛒');
-    content.innerHTML = `<span style="font-size:34px">${e}</span>`;
+    content.innerHTML = `<span style="font-size:34px">${esc(e)}</span>`;
   }
 }
 
@@ -4941,7 +4963,7 @@ function updateHeaderAvatar() {
   if (!hdrAv) return;
   const m = myProfile || {};
   if (m.avatarType === 'photo' && m.avatarValue) {
-    hdrAv.innerHTML = `<img src="${m.avatarValue}" style="width:100%;height:100%;object-fit:cover;border-radius:50%">`;
+    hdrAv.innerHTML = `<img src="${esc(m.avatarValue)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%">`;
   } else {
     const e = m.avatarType === 'cartoon' ? (m.avatarEmoji || '🧑') : (m.avatarValue || '👤');
     hdrAv.textContent = e;
@@ -5105,7 +5127,7 @@ window.addFavoriteToList = async function(favId) {
     const newQty = (existing.qty || 1) + (fav.defaultQty || 1);
     try {
       await update(ref(db, `groups/${groupId}/items/${existing.id}`), { qty: newQty });
-      toast(`➕ כמות עודכנה: ${esc(fav.name)} × ${newQty}`);
+      toast(`➕ כמות עודכנה: ${fav.name} × ${newQty}`);
       console.log('[favorites] qty increased:', fav.name, '->', newQty);
     } catch (e) { toast('❌ ' + e.message); }
     return;
@@ -5129,7 +5151,7 @@ window.addFavoriteToList = async function(favId) {
       addedAt:            Date.now(),
       ts:                 Date.now(),
     });
-    toast(`✅ ${esc(fav.name)} נוסף לרשימה`);
+    toast(`✅ ${fav.name} נוסף לרשימה`);
     console.log('[favorites] added to list:', fav.name);
 
     // Switch to list tab to show the item
@@ -5263,14 +5285,14 @@ function renderFavoritesPanel() {
         ? `<img class="ip-tile-img" src="${esc(at.image)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='block'"><span class="ip-tile-icon" style="display:none">${_ipEmoji(fav.name)}</span>`
         : `<span class="ip-tile-icon">${_ipEmoji(fav.name)}</span>`;
       ipTile = `<div class="ip-tile-wrap">
-        <button class="ip-tile has-product" onclick="openBrandPicker('fav-attach','${fav._id}','${encodeURIComponent(fav.name||'').replace(/'/g,'%27')}')" title="${label}">
+        <button class="ip-tile has-product" onclick="openBrandPicker('fav-attach','${_jsq(fav._id)}','${encodeURIComponent(fav.name||'').replace(/'/g,'%27')}')" title="${label}">
           ${iconHtml}
           <span class="ip-tile-label">${label}</span>
         </button>
-        <button class="ip-clear-btn" onclick="clearFavProduct('${fav._id}',event)" title="הסר מוצר">✕</button>
+        <button class="ip-clear-btn" onclick="clearFavProduct('${_jsq(fav._id)}',event)" title="הסר מוצר">✕</button>
       </div>`;
     } else {
-      ipTile = `<button class="ip-tile" onclick="openBrandPicker('fav-attach','${fav._id}','${encodeURIComponent(fav.name||'').replace(/'/g,'%27')}')" title="בחר מוצר ספציפי">
+      ipTile = `<button class="ip-tile" onclick="openBrandPicker('fav-attach','${_jsq(fav._id)}','${encodeURIComponent(fav.name||'').replace(/'/g,'%27')}')" title="בחר מוצר ספציפי">
         <span class="ip-tile-icon">${_ipEmoji(fav.name)}</span>
         <span class="ip-tile-label" style="color:var(--muted)">בחר מוצר</span>
       </button>`;
@@ -5282,20 +5304,20 @@ function renderFavoritesPanel() {
         <div class="fav-item-body">
           <div class="fav-item-name">${esc(fav.name)}</div>
           <div class="qty-row">
-            <button class="qty-btn" onclick="changeFavQty('${fav._id}',-1)">−</button>
-            <span class="qty-num">${qty}</span>
-            <button class="qty-btn" onclick="changeFavQty('${fav._id}',1)">+</button>
+            <button class="qty-btn" onclick="changeFavQty('${_jsq(fav._id)}',-1)">−</button>
+            <span class="qty-num">${esc(qty)}</span>
+            <button class="qty-btn" onclick="changeFavQty('${_jsq(fav._id)}',1)">+</button>
             ${inList ? `<span class="fav-in-list-badge">✅ ברשימה</span>` : ''}
           </div>
         </div>
         <div class="fav-actions">
           <button class="fav-add-btn${inList ? ' in-list' : ''}"
-            onclick="addFavoriteToList('${fav._id}')"
+            onclick="addFavoriteToList('${_jsq(fav._id)}')"
             title="${inList ? 'הוסף עוד אחד' : 'הוסף לרשימה'}">
             ${inList ? '➕' : '+'}
           </button>
           <button class="fav-remove-btn"
-            onclick="removeFavorite('${fav._id}')"
+            onclick="removeFavorite('${_jsq(fav._id)}')"
             title="הסר ממועדפים">
             ✕
           </button>
@@ -5333,12 +5355,12 @@ function attachGroupListeners() {
   detachGroupListeners();
 
   const unsubItems = onValue(ref(db, `groups/${groupId}/items`), snap => {
-    items = snap.val() || {};
+    items = _cleanRecords(snap.val());
     renderList(); renderPrices(); updateCounts();
   });
   const mbKey = membershipKey(auth, groupId);   // BC-23D: evidence applies only to this user+group
   const unsubMembers = onValue(ref(db, `groups/${groupId}/members`), snap => {
-    members = snap.val() || {};
+    members = _cleanRecords(snap.val());
     renderAvatars();
     renderList();      // ← live avatar update on all items
     renderProfile();   // ← update header avatar if own profile changed
@@ -5350,7 +5372,7 @@ function attachGroupListeners() {
     if (curTab === 'price') renderPrices();
   });
   const unsubFavs = onValue(ref(db, `favorites/${groupId}`), snap => {
-    favorites = snap.val() || {};
+    favorites = _cleanRecords(snap.val());
     if (curTab === 'fav') renderFavoritesPanel();
     renderList();
     updateCounts();
@@ -5492,10 +5514,10 @@ function renderGroupDropdown() {
 
   list.innerHTML = groupList.map(g => `
     <div class="gdrop-item${g.groupId === groupId ? ' active-group' : ''}"
-      onclick="switchGroup('${g.groupId}')">
+      onclick="switchGroup('${_jsq(g.groupId)}')">
       <div class="gdrop-item-dot"></div>
       <div class="gdrop-item-name">${esc(g.groupName || g.groupId)}</div>
-      <div class="gdrop-item-code">${g.groupId}</div>
+      <div class="gdrop-item-code">${esc(g.groupId)}</div>
     </div>`).join('');
 }
 
@@ -5674,7 +5696,7 @@ function _renderGroupSheet() {
         } else {
           const e = m.avatarType === 'cartoon' ? (m.avatarEmoji || '🧑')
                   : (m.avatarValue || name.charAt(0) || '?');
-          avHtml = `<div class="gs-mem-av">${e}</div>`;
+          avHtml = `<div class="gs-mem-av">${esc(e)}</div>`;
         }
         const dot = `<div class="gs-mem-dot${isOn ? ' online' : ''}"></div>`;
         const meLabel   = isMe  ? `<span style="font-size:9px;background:var(--accent-dim);color:var(--accent);border-radius:4px;padding:1px 5px;font-weight:700;margin-right:5px">אני</span>` : '';
@@ -5721,7 +5743,7 @@ function _renderGroupSheet() {
       groupsEl.innerHTML = gList.map(g => {
         const isActive = g.groupId === groupId;
         return `<div class="gs-grp-item${isActive ? ' active-g' : ''}"
-            onclick="switchGroup('${g.groupId}'); closeGroupSheet()">
+            onclick="switchGroup('${_jsq(g.groupId)}'); closeGroupSheet()">
           <div class="gs-grp-dot"></div>
           <div class="gs-grp-name">${esc(g.groupName || g.groupId)}</div>
           ${!isActive ? `<div class="gs-grp-code">${esc(g.groupId)}</div>` : ''}
@@ -5992,11 +6014,11 @@ function renderNotificationList() {
       const e = n.createdByAvatarType === 'cartoon'
         ? (n.createdByAvatar || '🧑')
         : (n.createdByAvatar || '👤');
-      avHTML = `<div class="notif-av">${e}</div>`;
+      avHTML = `<div class="notif-av">${esc(e)}</div>`;
     }
 
     return `<div class="notif-item${isUnread ? ' unread' : ''}"
-      onclick="markNotificationRead('${n._id}');this.classList.remove('unread')">
+      onclick="markNotificationRead('${_jsq(n._id)}');this.classList.remove('unread')">
       ${avHTML}
       <div class="notif-body">
         <div class="notif-text">
@@ -6061,7 +6083,7 @@ window.deleteItem = function(id) {
         <img src="${esc(adderAvValue)}" style="width:100%;height:100%;object-fit:cover"></div>`;
     } else {
       const e = adderAvType === 'cartoon' ? (adderEmoji || '🧑') : (adderAvValue || '👤');
-      avHTML = `<div class="confirm-modal-by-av">${e}</div>`;
+      avHTML = `<div class="confirm-modal-by-av">${esc(e)}</div>`;
     }
     byEl.innerHTML = `${avHTML}<span>הוסף על ידי ${esc(adderName)}</span>`;
     byEl.style.display = 'flex';
@@ -6118,7 +6140,7 @@ window.confirmDeleteItem = async function() {
     // 3. Log to activity feed
     logActivity('item_removed', id, item.name);
 
-    toast(`🗑 ${esc(item.name)} נמחק`);
+    toast(`🗑 ${item.name} נמחק`);
 
   } catch(e) {
     console.error('[delete] failed:', e.message);
@@ -6162,7 +6184,7 @@ function buildAvatarHTML(avatarType, avatarValue, avatarEmoji, size = 36) {
       style="width:100%;height:100%;object-fit:cover;border-radius:50%" loading="lazy"></div>`;
   }
   const e = avatarType === 'cartoon' ? (avatarEmoji || '🧑') : (avatarValue || '👤');
-  return `<div style="${style}">${e}</div>`;
+  return `<div style="${style}">${esc(e)}</div>`;
 }
 
 // SERVICE WORKER
@@ -6256,8 +6278,8 @@ function showResolverPopup(term, suggestions, manualOnly) {
     showManualEntry();
   } else {
     suggestionsEl.innerHTML = suggestions.map((s, i) => `
-      <button class="resolver-btn" onclick="pickSuggestion('${s.label.replace(/'/g,"\'")}')">
-        <span>${s.label}</span>
+      <button class="resolver-btn" onclick="pickSuggestion(${_jsAttr(s.label)})">
+        <span>${esc(s.label)}</span>
         ${s.confidence ? `<span class="conf">${Math.round(s.confidence*100)}%</span>` : 
           `<span class="conf">${s.source === 'ai' ? '🤖 AI' : ''}</span>`}
       </button>`).join('');
@@ -7153,9 +7175,10 @@ function _buildNearbyView(nearbyRows, outsideRows, radiusKm) {
   const nearby = _partitionByRadius(nearbyRows || [], radiusKm).nearby;
   const cheapestOutside = _partitionByRadius(outsideRows || [], radiusKm).cheapestOutside;
   const active = nearbyRows != null && (nearby.length > 0 || Boolean(outsideRows && outsideRows.length));
-  const minNearby = nearby.length ? (nearby[0].displayPrice ?? nearby[0].price ?? Infinity) : Infinity;
+  // Compare with the cheapest CURRENT nearby price; an old outside price is shown only when nothing is nearby.
+  const minNearby = summarizePrices(nearby).min ?? Infinity;
   const outP = cheapestOutside ? (cheapestOutside.displayPrice ?? cheapestOutside.price ?? Infinity) : Infinity;
-  const showOutside = !!cheapestOutside && (nearby.length === 0 || outP < minNearby);
+  const showOutside = !!cheapestOutside && (nearby.length === 0 || (!isOldPrice(cheapestOutside) && outP < minNearby));
   return { active, nearby, outsideCard: showOutside ? cheapestOutside : null };
 }
 
@@ -7168,20 +7191,13 @@ function _partitionByRadius(prices, radiusKm) {
     else if (p.distanceKm <= radiusKm) nearby.push(p);
     else outside.push(p);
   }
-  const cmp = (a, b) => {
-    const pa = a.displayPrice ?? a.price ?? Infinity, pb = b.displayPrice ?? b.price ?? Infinity;
-    if (pa !== pb) return pa - pb;
-    const da = a.distanceKm ?? Infinity, db = b.distanceKm ?? Infinity;
-    if (da !== db) return da - db;
-    const ka = `${a.chainId||''}_${a.storeId||''}`, kb = `${b.chainId||''}_${b.storeId||''}`;
-    return ka < kb ? -1 : ka > kb ? 1 : 0;
-  };
+  const cmp = (a, b) => comparePrices(a, b);   // current before old, then price, distance, store key
   nearby.sort(cmp); outside.sort(cmp);
   const cheapestOutside = outside[0] || null;
-  const minNearby = nearby.length ? (nearby[0].displayPrice ?? nearby[0].price ?? Infinity) : Infinity;
+  const minNearby = summarizePrices(nearby).min ?? Infinity;
   const outP = cheapestOutside ? (cheapestOutside.displayPrice ?? cheapestOutside.price ?? Infinity) : Infinity;
   return { nearby, outside, unknown, cheapestOutside,
-           showOutsideCard: !!cheapestOutside && (nearby.length === 0 || outP < minNearby) };
+           showOutsideCard: !!cheapestOutside && (nearby.length === 0 || (!isOldPrice(cheapestOutside) && outP < minNearby)) };
 }
 
 // Client mirror of api/prices.js isStoreOpenNow (kept in sync; tested there).
@@ -7293,13 +7309,14 @@ async function loadItemPricesInBackground() {
           continue;
         }
 
-        const prices  = result.prices;
+        const prices  = [...result.prices].sort((a, b) => comparePrices(a, b));
         const best    = prices[0];
         const qty     = item.qty || 1;
         const qtyLabel = formatQty(item);
         const unitP   = best.displayPrice || best.price || 0;
         const totalP  = unitP * qty;
-        const isStale  = best.isStale || result.stale;
+        const oldLabel = oldPriceLabel(best);          // every known price is old → say so on the chip
+        const isStale  = !!oldLabel || result.stale;
         const hasMulti = prices.length > 1;
         const chainLabel = esc(best.chainName || best.storeName || '');
 
@@ -7307,21 +7324,21 @@ async function loadItemPricesInBackground() {
         // Instead compare the values that would cause a visible change.
         const chainCount = new Set(prices.map(p => p.chainName).filter(Boolean)).size;
         const chainColor = (CHAIN_META[best.chainName] || {}).color || 'var(--accent)';
-        const distLabel  = best.distanceKm != null ? `${best.distanceKm} ק"מ` : '';
+        const distLabel  = best.distanceKm != null ? `${esc(best.distanceKm)} ק"מ` : '';
         const storeLabel = (best.storeName && best.storeName !== best.chainName) ? esc(best.storeName) : '';
         // Chip shows unit price + qty badge so the user can verify: unitP × qty = what the bar totals
         const fingerprint = `${unitP.toFixed(2)}|${chainLabel}|${isStale?1:0}|${chainCount}|${qtyLabel}|${distLabel}`;
         if (chipArea.dataset.fingerprint !== fingerprint) {
-          chipArea.innerHTML = `<button class="price-chip${hasMulti?' best':''}${isStale?' stale':''}"
-            onclick="openPriceChipDetail('${item.id}')"
-            title="השווה מחירים">
+          chipArea.innerHTML = `<button class="price-chip${hasMulti && !oldLabel?' best':''}${isStale?' stale':''}"
+            onclick="openPriceChipDetail('${_jsq(item.id)}')"
+            title="${oldLabel || 'השווה מחירים'}">
             <span class="price-chip-dot" style="background:${chainColor}"></span>
             <span class="price-chip-chain">${chainLabel}${storeLabel ? ` · ${storeLabel}` : ''}</span>
             <span class="price-chip-price">₪${unitP.toFixed(2)}</span>
             ${qty > 1 ? `<span class="price-chip-qty">×${qtyLabel}</span>` : ''}
             ${chainCount > 1 ? `<span class="price-chip-more">${chainCount} רשתות</span>` : ''}
             ${distLabel ? `<span class="price-chip-dist">📍${distLabel}</span>` : ''}
-            ${isStale ? '<span style="color:var(--red)">⚠</span>' : ''}
+            ${oldLabel ? '<span class="old-price-badge">⚠ מחיר ישן</span>' : isStale ? '<span style="color:var(--red)">⚠</span>' : ''}
           </button>`;
           chipArea.dataset.fingerprint = fingerprint;
         }
@@ -7360,30 +7377,33 @@ function _updateListTotals() {
   let bestTotal  = 0;
   let worstTotal = 0;
   let covered    = 0;
+  let oldOnly    = 0;   // items whose every known price is old: not part of the total
 
   for (const item of pending) {
     const barcode = item.barcode || item.attached?.barcode;
     if (!barcode) continue;
     const cached = _pcGet(barcode);
     if (!cached?.prices?.length) continue;
-    const sorted  = [...cached.prices].sort((a, b) => (a.displayPrice||a.price||0) - (b.displayPrice||b.price||0));
+    const { min, max } = summarizePrices(cached.prices);
+    if (min == null) { oldOnly++; continue; }
     const qty     = item.qty || 1;
-    bestTotal  += (sorted[0].displayPrice || sorted[0].price || 0) * qty;
-    worstTotal += (sorted[sorted.length-1].displayPrice || sorted[sorted.length-1].price || 0) * qty;
+    bestTotal  += min * qty;
+    worstTotal += max * qty;
     covered++;
   }
 
   if (!covered) { bar.classList.remove('show'); return; }
 
-  const saving = worstTotal - bestTotal;
+  const saving  = worstTotal - bestTotal;
+  const oldNote = oldOnly ? ` · ${oldOnly} עם מחיר ישן בלבד` : '';
   bar.classList.add('show');
   priceEl.textContent = '₪' + bestTotal.toFixed(2);
   if (savingEl) {
     if (saving > 0.1) {
       savingEl.innerHTML = `חסכון אפשרי: <strong style="color:var(--green)">₪${saving.toFixed(2)}</strong>
-        <small>(${covered}/${pending.length} פריטים)</small>`;
+        <small>(${covered}/${pending.length} פריטים${oldNote})</small>`;
     } else {
-      savingEl.innerHTML = `<small>${covered}/${pending.length} פריטים עם מחיר</small>`;
+      savingEl.innerHTML = `<small>${covered}/${pending.length} פריטים עם מחיר${oldNote}</small>`;
     }
   }
 }
@@ -7960,7 +7980,7 @@ function _renderPriceDetail() {
       return tb - ta;
     });
   } else {
-    filtered.sort((a, b) => (a.displayPrice || a.price || 0) - (b.displayPrice || b.price || 0));
+    filtered.sort((a, b) => comparePrices(a, b));
   }
 
   if (!filtered.length) {
@@ -7974,13 +7994,17 @@ function _renderPriceDetail() {
 
   // ── Summary hero ─────────────────────────────────────────────────────────
   const qty      = _pdQty || 1;
-  const bestRaw  = (filtered[0].displayPrice  || filtered[0].price  || 0);
-  const worstRaw = (filtered[filtered.length-1].displayPrice || filtered[filtered.length-1].price || 0);
+  // Range, saving and the "cheapest" mark use current prices only, whatever the sort order.
+  const { best: bestRow, min, max, currentCount } = summarizePrices(filtered);
+  const bestRaw  = min ?? 0;
+  const worstRaw = max ?? 0;
   const bestTot  = bestRaw  * qty;
   const worstTot = worstRaw * qty;
   const saving   = worstTot - bestTot;
 
-  const summaryHTML = filtered.length > 1 ? `
+  const onlyOldBanner = currentCount ? ''
+    : `<div class="pd-warn-banner pd-only-old">⚠ אין כרגע מחיר עדכני למוצר הזה. מוצגים מחירים ישנים או לא מאומתים בלבד</div>`;
+  const summaryHTML = currentCount > 1 ? `
     <div class="pd-summary">
       <div class="pd-summary-min">₪${bestTot.toFixed(2)}</div>
       <div class="pd-summary-sep">—</div>
@@ -7994,7 +8018,7 @@ function _renderPriceDetail() {
   window._sdRows = [];
 
   const rowsHTML = filtered.map((p, i) => {
-    const isBest      = i === 0;
+    const isBest      = p === bestRow;
     const displayP    = (p.displayPrice || p.price || 0);
     const totalP      = displayP * qty;
     const src         = p.source || '';
@@ -8009,10 +8033,10 @@ function _renderPriceDetail() {
 
     // Freshness label
     const freshInfo   = _freshnessLabel(p.syncedAt);
-    const freshBadge  = `<span class="fresh-label ${freshInfo.cls}">${freshInfo.label}</span>`;
+    const freshBadge  = oldPriceBadge(p) || `<span class="fresh-label ${freshInfo.cls}">${freshInfo.label}</span>`;
 
     const metaParts = [];
-    if (p.distanceKm != null) metaParts.push(`📍 ${p.distanceKm} ק"מ`);
+    if (p.distanceKm != null) metaParts.push(`📍 ${esc(p.distanceKm)} ק"מ`);
 
     // Cache store data for the details modal (safe index reference, no inline JSON)
     const sdIdx = window._sdRows.length;
@@ -8039,7 +8063,7 @@ function _renderPriceDetail() {
           ${esc(primaryName)} ${badge} ${approxMark}
         </div>
         ${addrLine ? `<div class="pd-row-addr">כתובת: ${esc(addrLine)}</div>` : ''}
-        <div class="pd-row-meta">${[...metaParts, freshBadge].join(' · ')} ${p.isStale ? '<span class="pd-row-stale">⚠ ישן</span>' : ''}</div>
+        <div class="pd-row-meta">${[...metaParts, freshBadge].join(' · ')}</div>
         ${isOverride ? '<div style="font-size:10px;color:var(--blue);margin-top:2px">✏️ תיקון אישי שלך</div>' : ''}
         ${actionBtns}
       </div>
@@ -8052,7 +8076,7 @@ function _renderPriceDetail() {
   }).join('');
 
   const hasOfficial = filtered.some(p => p.source === 'official' || p.source === 'user_override');
-  body.innerHTML = updateByBanner + offlineBanner + staleBanner + protectedBanner + summaryHTML + rowsHTML;
+  body.innerHTML = updateByBanner + offlineBanner + staleBanner + protectedBanner + onlyOldBanner + summaryHTML + rowsHTML;
 }
 
 // ══════════════════════════════════════════════════
@@ -8183,6 +8207,8 @@ async function _refreshPdAfterSave(barcode) {
 // ══════════════════════════════════════════════════
 // STAGE 2 — SEARCH CLEAR BUTTON
 // ══════════════════════════════════════════════════
+// Exported: index.html calls it from oninput, and app.js is a module (FS-UX-SEARCH-001).
+window._updatePsiClear = _updatePsiClear;
 function _updatePsiClear() {
   const btn = document.getElementById('psi-clear');
   if (!btn) return;
@@ -8233,9 +8259,10 @@ function normalizeStoreInfo(p) {
     price:               p.displayPrice        ?? p.price ?? null,
     unit:                p.unit                || '',
     quantity:            p.quantity            || '',
-    syncedAt:            p.syncedAt            || p.updatedAt || p.lastUpdated || null,
-    isStale:             !!p.isStale,
+    syncedAt:            p.syncedAt            || null,   // the price's own sync time only
     source:              p.source              || '',
+    override:            p.override            || null,
+    fetchedAt:           p.fetchedAt           || null,
   };
 }
 
@@ -8258,7 +8285,7 @@ window.openStoreDetail = function(storeData) {
     tags.push(`<span class="sd-tag precise">✅ מיקום מדויק</span>`);
   }
   if (storeData.distanceKm != null) {
-    tags.push(`<span class="sd-tag dist">📏 ${storeData.distanceKm} ק"מ ממך</span>`);
+    tags.push(`<span class="sd-tag dist">📏 ${esc(storeData.distanceKm)} ק"מ ממך</span>`);
   }
   // Open/closed badge (only when hours data is parseable — never guess)
   const openNow = isStoreOpenNow(storeData.openingHours);
@@ -8274,15 +8301,11 @@ window.openStoreDetail = function(storeData) {
     }
   }
   // Last updated — only show tag when we actually have data
-  if (storeData.syncedAt) {
-    const freshInfo = _freshnessLabel(storeData.syncedAt);
-    const staleStyle = storeData.isStale ? 'color:var(--red)' : 'color:var(--muted)';
-    const stalePrefix = storeData.isStale ? '⚠ ישן · ' : '';
-    tags.push(`<span class="sd-tag" style="${staleStyle}">🕒 ${stalePrefix}${freshInfo.label}</span>`);
-  } else if (storeData.isStale) {
-    tags.push(`<span class="sd-tag" style="color:var(--red)">⚠ מחיר ישן</span>`);
+  if (storeData.price != null && isOldPrice(storeData)) {
+    tags.push(oldPriceBadge(storeData));
+  } else if (storeData.syncedAt) {
+    tags.push(`<span class="sd-tag" style="color:var(--muted)">🕒 ${_freshnessLabel(storeData.syncedAt).label}</span>`);
   }
-  // If neither syncedAt nor isStale — omit the tag entirely (no misleading "לא זמין")
   document.getElementById('sd-tags').innerHTML = tags.join('');
 
   // Address section
@@ -8484,13 +8507,21 @@ function _bcNavButton(key, s, name, cls, label, style = '') {
   const t = branchNavTarget(s);
   if (!t) return '';
   _bcNavTargets[key] = { ...t, name: name || '' };
-  return `<button class="${cls}"${style ? ` style="${style}"` : ''} onclick="_bcNav('${key}')">${label}</button>`;
+  return `<button class="${cls}"${style ? ` style="${style}"` : ''} onclick="_bcNav('${_jsq(key)}')">${label}</button>`;
 }
 window._bcNav = function(key) {
   const t = _bcNavTargets[key];
   if (!t) return;
   navigateToStoreDirect(t.lat, t.lng, t.address, t.name, t.city);
 };
+
+// FS-OPS-005-A: why a complete basket is not "verified". '' when every price is current.
+function _bcPriceWarnings(s) {
+  const n = (count, one, many) => count > 1 ? `${count} ${many}` : count === 1 ? one : '';
+  return [n(s.staleItems, 'מחיר ישן אחד', 'מחירים ישנים'), n(s.unknownDateItems, 'מחיר אחד ללא מועד עדכון', 'מחירים ללא מועד עדכון'),
+    n(s.userPriceItems, 'מחיר משפחתי אחד', 'מחירים משפחתיים')].filter(Boolean).join(' · ');
+}
+const _bcVerified = s => !(s.missingItems?.length) && !_bcPriceWarnings(s);
 
 function _renderBasketCompare(data, requestItems) {
   const body = document.getElementById('bc-body');
@@ -8500,7 +8531,8 @@ function _renderBasketCompare(data, requestItems) {
   const results  = data.results || [];
   const full     = results.filter(s => !(s.missingItems?.length));
   const partial  = results.filter(s => (s.missingItems?.length || 0) > 0 && s.availableItems > 0);
-  const cheapest = data.bestFullBasket;
+  const verified = full.filter(_bcVerified);
+  const cheapest = data.bestFullBasket;          // the API never puts an old price here
   const summary  = data.summary;
   const hasLoc   = _hasLoc();
   _bcAllResults  = results;
@@ -8530,8 +8562,8 @@ function _renderBasketCompare(data, requestItems) {
 
   // Hero — cheapest full basket
   if (cheapest) {
-    const nextTotal    = full.length > 1 ? full[1].total : null;
-    const maxTotal     = full.length > 1 ? full[full.length - 1].total : null;
+    const nextTotal    = verified.length > 1 ? verified[1].total : null;
+    const maxTotal     = verified.length > 1 ? verified[verified.length - 1].total : null;
     const savingVsNext = nextTotal != null ? (nextTotal - cheapest.total) : 0;
     const savingVsMax  = maxTotal  != null ? (maxTotal  - cheapest.total) : 0;
     const nameLine = [cheapest.chainName, cheapest.storeName !== cheapest.chainName ? cheapest.storeName : '']
@@ -8539,13 +8571,23 @@ function _renderBasketCompare(data, requestItems) {
     html += `<div class="bc-hero">
       <div class="bc-hero-label">🏆 הכי זול בשבילך</div>
       <div class="bc-hero-name">${esc(nameLine)}</div>
-      <div class="bc-hero-city">${esc(cheapest.city || '')}${cheapest.distanceKm != null ? ` · 📍 ${cheapest.distanceKm} ק"מ` : ''}</div>
+      <div class="bc-hero-city">${esc(cheapest.city || '')}${cheapest.distanceKm != null ? ` · 📍 ${esc(cheapest.distanceKm)} ק"מ` : ''}</div>
       <div class="bc-hero-price">₪${cheapest.total.toFixed(2)}</div>
       ${savingVsNext > 0.05 ? `<div class="bc-hero-saving">חסכת ₪${savingVsNext.toFixed(2)} לעומת הסופר הבא</div>` : ''}
       ${savingVsMax  > 0.05 ? `<div class="bc-hero-note">אפשר לחסוך עד ₪${savingVsMax.toFixed(2)} לעומת הסופר היקר ביותר</div>` : ''}
       <div class="bc-hero-actions">
         ${_bcNavButton('hero', cheapest, nameLine, 'bc-hero-btn', '🗺 נווט')}
         <button class="bc-hero-btn ghost" onclick="_bcToggleBreakdown(0)">📋 פירוט</button>
+      </div>
+    </div>`;
+  } else if (full.length) {
+    html += `<div class="bc-no-full bc-only-old">
+      <div class="bc-ns-icon">⚠️</div>
+      <p>אין כרגע סל מלא שכל המחירים בו עדכניים${hasLoc ? ' בטווח הזה' : ''}</p>
+      <small>הסלים למטה כוללים מחירים ישנים או לא מאומתים, לכן לא סימנו את הזול ביותר</small>
+      <div class="bc-action-btns" style="margin-top:8px">
+        ${hasLoc ? `<button class="bc-action-btn primary" onclick="_bcIncreaseRadius()">🔭 הגדל רדיוס ל-${_nextRadius()} ק"מ</button>` : ''}
+        <button class="bc-action-btn" onclick="_bcSearchAll()">🌍 השווה ללא סינון מיקום</button>
       </div>
     </div>`;
   } else if (!full.length && partial.length) {
@@ -8594,7 +8636,10 @@ function _renderBasketCompare(data, requestItems) {
 }
 
 function _bcRenderCard(s, rank, bestTotal, isChampion) {
-  const delta       = (bestTotal != null && !isChampion) ? (s.total - bestTotal) : 0;
+  const priceWarn   = _bcPriceWarnings(s);
+  const verified    = !priceWarn && !(s.missingItems?.length);
+  // A difference is meaningful only between complete baskets whose prices are all current.
+  const delta       = (bestTotal != null && !isChampion && verified) ? (s.total - bestTotal) : 0;
   const missingCnt  = s.missingItems?.length || 0;
   const missing3    = (s.missingItems || []).slice(0, 3).map(m => esc(m.name || m.barcode)).join('، ');
   const moreMissing = missingCnt > 3 ? ` ו-${missingCnt - 3} נוספים` : '';
@@ -8602,7 +8647,7 @@ function _bcRenderCard(s, rank, bestTotal, isChampion) {
 
   // Medal display for top 3
   const medals      = ['🥇', '🥈', '🥉'];
-  const rankInner   = rank < 3
+  const rankInner   = rank < 3 && verified
     ? `<span style="font-size:14px;line-height:1">${medals[rank]}</span>`
     : `${rank + 1}`;
 
@@ -8620,7 +8665,7 @@ function _bcRenderCard(s, rank, bestTotal, isChampion) {
     </div>
     <div class="bc-rank-meta">
       ${addrLine ? `<span>📍 ${esc(addrLine)}</span>` : s.city ? `<span>${esc(s.city)}</span>` : ''}
-      ${s.distanceKm != null ? `<span>🚗 ${s.distanceKm} ק"מ</span>` : ''}
+      ${s.distanceKm != null ? `<span>🚗 ${esc(s.distanceKm)} ק"מ</span>` : ''}
       ${_bcNavButton('c' + rank, s, s.chainName || '', 'bc-expand-btn', '🗺 נווט לסניף', 'display:inline-block;padding:0')}
     </div>
     <div class="bc-rank-footer">
@@ -8631,10 +8676,12 @@ function _bcRenderCard(s, rank, bestTotal, isChampion) {
       ${isChampion ? `<div class="bc-rank-delta cheaper">🏆 הכי זול</div>`
         : delta > 0.05 ? `<div class="bc-rank-delta pricier">+₪${delta.toFixed(2)}</div>` : ''}
     </div>
+    ${priceWarn ? `<div class="bc-price-warn"><span class="old-price-badge">⚠ סל לא מאומת: ${priceWarn}</span></div>` : ''}
     <button class="bc-expand-btn" onclick="_bcToggleBreakdown(${rank})">📋 פירוט →</button>
     <div class="bc-breakdown" id="bc-breakdown-${rank}">
       ${(s.items || []).map(item => `<div class="bc-item-row">
-        <span class="bc-item-name">${esc(item.name || item.barcode)}</span>
+        <span class="bc-item-name">${esc(item.name || item.barcode)}${item.freshness === 'user' ? ' <span class="old-price-badge">מחיר משפחתי</span>'
+          : item.freshness ? ` ${oldPriceBadge({ price: item.unitPrice, source: item.source === 'proxy' ? 'official' : item.source, syncedAt: item.syncedAt })}` : ''}</span>
         <span class="bc-item-qty">×${item.quantity}</span>
         <span class="bc-item-price">₪${item.totalPrice.toFixed(2)}</span>
       </div>`).join('')}
@@ -8693,7 +8740,7 @@ window._bcSplitShopping = function() {
 
 window._bcShowMore = function() {
   const full         = _bcAllResults.filter(s => !(s.missingItems?.length));
-  const cheapestTotal = full[0]?.total ?? null;
+  const cheapestTotal = full.find(_bcVerified)?.total ?? null;
   const nextBatch    = full.slice(_bcShownCount, _bcShownCount + _BC_PAGE);
   const prevShown    = _bcShownCount;
 
@@ -8748,7 +8795,7 @@ window._bcShowDiagnostics = async function() {
         <strong>📊 כיסוי רשתות</strong>
         <button class="bc-close-diag" onclick="_bcCloseDiagnostics()">✕ סגור</button>
       </div>
-      ${data.lastSync ? `<div class="bc-diag-sync">עדכון אחרון: ${data.lastSync}</div>` : ''}
+      ${data.lastSync ? `<div class="bc-diag-sync">עדכון אחרון: ${esc(data.lastSync)}</div>` : ''}
       ${data.totalProducts ? `<div class="bc-diag-sync">סה"כ מוצרים: ${data.totalProducts.toLocaleString()}</div>` : ''}
       <div class="bc-diag-chains">${chainRows || '<div style="color:var(--muted);padding:10px">אין נתוני רשת</div>'}</div>
     </div>`;
@@ -9066,7 +9113,7 @@ window.loadAgentToken = async function() {
 
 function _renderAgentTokenUI() {
   const statusEl  = document.getElementById('agent-token-status');
-  const copyBtn   = document.getElementById('agent-copy-btn');
+  const copyBtns  = ['agent-copy-key-btn', 'agent-copy-url-btn', 'agent-copy-btn'].map(id => document.getElementById(id)).filter(Boolean);
   const revokeBtn = document.getElementById('agent-revoke-btn');
   const btnLbl    = document.getElementById('agent-btn-lbl');
   if (!statusEl) return;
@@ -9074,13 +9121,13 @@ function _renderAgentTokenUI() {
     const t = _agentTokenData.token;
     statusEl.textContent = 'מפתח נוצר: ' + t.slice(0,8) + '…' + t.slice(-4);
     statusEl.style.color = 'var(--accent, #2a7)';
-    if (copyBtn)   copyBtn.style.display   = '';
+    copyBtns.forEach(b => { b.style.display = ''; });
     if (revokeBtn) revokeBtn.style.display = '';
     if (btnLbl)    btnLbl.textContent      = 'חדש מפתח';
   } else {
     statusEl.textContent = 'עדיין לא נוצר מפתח';
     statusEl.style.color = 'var(--muted)';
-    if (copyBtn)   copyBtn.style.display   = 'none';
+    copyBtns.forEach(b => { b.style.display = 'none'; });
     if (revokeBtn) revokeBtn.style.display = 'none';
     if (btnLbl)    btnLbl.textContent      = 'צור מפתח חיבור';
   }
@@ -9120,16 +9167,31 @@ window.revokeAgentToken = async function() {
   } catch(e) { toast('❌ שגיאה: ' + e.message); }
 };
 
+const _agentEndpoint = () => FB_ENV.env === 'production' ? AGENT_PUBLIC_ENDPOINT : window.location.origin + '/api/agent';
+async function _agentCopy(text, doneMsg) {
+  try { await navigator.clipboard.writeText(text); toast(doneMsg); }
+  catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
+}
+// FS-AGENT-UX-001: each value alone, exactly as an agent's form expects it. The key is not changed.
+window.copyAgentKey = () => _agentTokenData?.token && _agentCopy(_agentTokenData.token, '📋 המפתח הועתק');
+window.copyAgentUrl = () => _agentCopy(_agentEndpoint(), '📋 הכתובת הועתקה');
+
 window.copyAgentSetup = async function() {
   if (!_agentTokenData?.token) return;
-  const endpoint = FB_ENV.env === 'production' ? AGENT_PUBLIC_ENDPOINT : window.location.origin + '/api/agent';
   const text = [
-    'Endpoint: ' + endpoint,
+    'Endpoint: ' + _agentEndpoint(),
     'Group ID: ' + (groupId || ''),
     'API Key:  ' + _agentTokenData.token,
+    '',
+    // Same text as docs/AGENT_API.md
+    'Every request: header "Authorization: Bearer <API Key>". Send and receive JSON.',
+    'List items:    GET ?groupId=<Group ID>',
+    'Add item:      POST {"groupId","name","qty"}',
+    'Mark item:     PATCH {"groupId","itemId","bought":true or false}',
+    'Delete item:   DELETE {"groupId","itemId"}. Without a body: DELETE ?groupId=...&itemId=...',
+    'Before marking or deleting, list the items and use the exact id.',
+    'If more than one item matches the name, ask me which one. Never guess.',
+    'Delete one item at a time, and only when I ask. 404 on delete means it is already gone.',
   ].join('\n');
-  try {
-    await navigator.clipboard.writeText(text);
-    toast('📋 פרטי החיבור הועתקו');
-  } catch(_) { toast('❌ לא הצלחנו להעתיק — נסה ידנית'); }
+  await _agentCopy(text, '📋 פרטי החיבור הועתקו');
 };

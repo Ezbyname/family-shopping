@@ -14,6 +14,7 @@
 // the attribute (a double-quoted value ends at the next `"`).
 //
 // Negative control: APP_JS=<path to 7bc1730 app.js> (expected to fail).
+import './_freshness-globals.mjs';
 import { readFileSync } from 'fs';
 import { execSync } from 'child_process';
 import * as ui from '../js/store-ui.js';
@@ -227,7 +228,8 @@ console.log('\nFS-CART-BRANCH-NAV-001 — data safety (vs 7bc1730)');
 
 const signature = html => [...html.matchAll(/id="bc-card-(\d+)"[\s\S]*?class="bc-rank-name">([\s\S]*?)<\/div>[\s\S]*?class="bc-rank-price[^"]*">([^<]*)<[\s\S]*?class="bc-rank-items">([\s\S]*?)<\/div>/g)]
   .map(m => [m[1], m[2], m[3], m[4]].map(s => s.replace(/\s+/g, ' ').trim()).join(' | '));
-const strip = html => html
+const strip = html => html.replace(/&quot;/g, '"')   // 3.2.10 escapes quotes; the visible text is the same
+ 
   .replace(/<button\b[^>]*onclick="(?:navigateToStoreDirect|_bcNav)[\s\S]*?<\/button>/g, '')
   .replace(/\s+/g, ' ');
 

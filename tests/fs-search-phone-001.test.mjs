@@ -15,6 +15,7 @@
 //
 // Negative control: PD_MODULE=<path to HEAD pd-location.js> APP_JS=<path to HEAD app.js>
 // runs the same assertions against the pre-fix code (expected to fail).
+import './_freshness-globals.mjs';
 import { readFileSync } from 'fs';
 import { pathToFileURL } from 'url';
 

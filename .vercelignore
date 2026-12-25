@@ -1,8 +1,25 @@
-# Vercel ignore — keep the build context lean
-# The price-sync worker runs on an Israeli VPS, not on Vercel
-workers/
-scripts/
+# FS-BUG-006: allowlist. Everything is private by default; only what the live app needs is
+# deployed. A new top-level file or folder is NOT published until it is added here.
+# Checked by tests/deploy-assets.test.mjs.
+/*
 
-# Local dev artifacts
-*.log
-.env
+# Server functions and deployment settings
+!/api
+!/vercel.json
+!/package.json
+
+# Web app
+!/index.html
+!/app.js
+!/appinline.js
+!/styles.css
+!/sw.js
+!/sw-killer.js
+!/manifest.json
+!/js
+!/icon-192.png
+!/icon-512.png
+!/splash.png
+
+# Android link verification
+!/.well-known

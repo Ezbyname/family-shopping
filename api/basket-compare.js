@@ -1,4 +1,4 @@
-// api/basket-compare.js — v2.3.0
+// api/basket-compare.js — v2.4.0
 // POST /api/basket-compare
 //
 // Uses official XML prices first.
@@ -6,6 +6,7 @@
 //
 // v2.1.0: all Firebase reads via fetch() REST API (no Admin SDK WebSocket hang)
 // v2.2.0: selective store loading, storeCoords pre-filter, travel cost, caps, logError
+// v2.4.0: per-price freshness (FS-OPS-005-A); the store limit applies after the radius (FS-BASKET-CAP-001)
 // v2.3.0: merged — REST bypass (v2.1) + all hardening features (v2.2)
 
 import {
@@ -13,6 +14,7 @@ import {
   haversine, setCors, isValidBarcode, logError,
 } from './_firebase.js';
 import { authorizeProtectedScopes, applyProtectedCachePolicy } from './_auth.js';
+import { priceFreshness, isOldPrice, priceTime } from './_price-freshness.js';
 
 // ── Travel cost model ────────────────────────────────────────────────────────
 const COST_PER_KM = parseFloat(process.env.COST_PER_KM_ILS || '1.50');
@@ -21,6 +23,7 @@ const round2 = n => Math.round(n * 100) / 100;
 
 /**
  * BASKET-01 (3.2.8): the savings summary compares EQUIVALENT COMPLETE baskets only.
+ * FS-OPS-005-A: `full` holds VERIFIED complete baskets only (every price official and current).
  * `full` = complete baskets sorted cheapest-first; `sorted` = full + partial (display order).
  * Partial baskets never influence cheapest/priciest/maxSavings. With fewer than two complete
  * baskets there is no comparison, so no savings claim (maxSavings/maxSavingsPct = null).
@@ -75,6 +78,7 @@ const STORE_TIMEOUT_MS  = 4_000;
 // ── Safety caps ──────────────────────────────────────────────────────────────
 const MAX_ITEMS          = 50;
 const MAX_STORES_TO_LOAD = 100;
+const MAX_RESULTS        = 100;
 
 export default async function handler(req, res) {
   setCors(res);
@@ -181,7 +185,7 @@ export default async function handler(req, res) {
   for (const storeEntries of Object.values(priceMap)) {
     for (const key of Object.keys(storeEntries)) relevantStoreKeys.add(key);
   }
-  let candidateKeys = [...relevantStoreKeys].slice(0, MAX_STORES_TO_LOAD);
+  let candidateKeys = [...relevantStoreKeys];
 
   // ── 3. storeCoords pre-filter (lightweight radius filter) ─────────────────
   // storeCoords/{key} = { lat, lng, city } ~28 KB vs ~141 KB for full stores node.
@@ -208,8 +212,21 @@ export default async function handler(req, res) {
   }
 
   // ── 4. Load only relevant stores in parallel (REST, no WebSocket) ─────────
-  const storeIndex = {};
-  await Promise.allSettled(
+  // FS-BASKET-CAP-001: the limit used to cut the list BEFORE the radius check, so most nearby
+  // stores were never compared. Many candidates → read the store list once; only if that read
+  // fails, keep the stores that can offer the most items at current prices.
+  let storeIndex = {}, haveAllStores = false;
+  if (candidateKeys.length > MAX_STORES_TO_LOAD) {
+    try {
+      const all = await restGet(dbUrl, 'stores', STORE_TIMEOUT_MS);
+      if (all && typeof all === 'object') { storeIndex = all; haveAllStores = true; }
+    } catch (e) { logError('basket-compare:stores', e, { phase: 'store-list' }); }
+    if (!haveAllStores) {
+      const score = k => validItems.reduce((n, { barcode }) => { const p = priceMap[barcode]?.[k]; return n + (p?.price > 0 ? (isOldPrice(p) ? 1 : 100) : 0); }, 0);
+      candidateKeys = candidateKeys.map(k => [k, score(k)]).sort((a, b) => b[1] - a[1]).slice(0, MAX_STORES_TO_LOAD).map(([k]) => k);
+    }
+  }
+  if (!haveAllStores) await Promise.allSettled(
     candidateKeys.map(async key => {
       try {
         // Manual-row keys derive from stored chainName text: encode the segment.
@@ -242,7 +259,8 @@ export default async function handler(req, res) {
   const storeResults = nearbyKeys.map(storeKey => {
     const store = storeIndex[storeKey] || {};
     const foundItems = [], missingItems = [];
-    let total = 0, hasFallback = false;
+    let total = 0, hasFallback = false, oldestSyncedAt = null;
+    const count = { fresh: 0, stale: 0, unknown: 0, user: 0 };
 
     validItems.forEach(({ barcode, qty, name: reqName }) => {
       const p = priceMap[barcode]?.[storeKey];
@@ -250,11 +268,15 @@ export default async function handler(req, res) {
         const lineTotal = Math.round(p.price * qty * 100) / 100;
         total += lineTotal;
         if (p.source !== 'official') hasFallback = true;
+        const freshness = priceFreshness(p), syncedAt = priceTime(p);
+        count[freshness]++;
+        if (syncedAt && (oldestSyncedAt === null || syncedAt < oldestSyncedAt)) oldestSyncedAt = syncedAt;
         foundItems.push({
           barcode, name: p.name || reqName || barcode, quantity: qty,
           unitPrice: p.price, totalPrice: lineTotal,
           source: p.source || 'official',
           isFallback: p.source !== 'official',
+          freshness, syncedAt,
         });
       } else {
         missingItems.push({ barcode, name: reqName || barcode });
@@ -284,16 +306,26 @@ export default async function handler(req, res) {
       totalItems:      validItems.length,
       completeness:    Math.round(foundItems.length / validItems.length * 100),
       hasFallbackData: hasFallback,
+      // verified = complete and every price current; unverified = complete, but some prices are
+      // old, undated or entered by the family; incomplete = some products have no price here.
+      basketStatus:     missingItems.length ? 'incomplete' : (count.stale + count.unknown + count.user ? 'unverified' : 'verified'),
+      staleItems:       count.stale,
+      unknownDateItems: count.unknown,
+      userPriceItems:   count.user,
+      oldestSyncedAt,
       items:           foundItems,
     };
   }).filter(Boolean);
 
-  // Sort: full basket cheapest first, then partial by completeness then price
-  const full    = storeResults.filter(s => !s.missingItems.length).sort((a, b) => a.total - b.total);
+  // Sort: verified complete baskets cheapest first, then complete baskets with unverified prices
+  // (fewest first), then incomplete ones by completeness, unverified prices and price.
+  const weak       = s => s.staleItems + s.unknownDateItems + s.userPriceItems;
+  const verified   = storeResults.filter(s => s.basketStatus === 'verified').sort((a, b) => a.total - b.total);
+  const unverified = storeResults.filter(s => s.basketStatus === 'unverified').sort((a, b) => weak(a) - weak(b) || a.total - b.total);
   const partial = storeResults
     .filter(s => s.missingItems.length > 0 && s.availableItems > 0)
-    .sort((a, b) => b.completeness - a.completeness || a.total - b.total);
-  const sorted  = [...full, ...partial];
+    .sort((a, b) => b.completeness - a.completeness || weak(a) - weak(b) || a.total - b.total);
+  const sorted  = [...verified, ...unverified, ...partial];
 
   // ── 7. Travel cost awareness ──────────────────────────────────────────────
   if (hasLoc) {
@@ -305,15 +337,17 @@ export default async function handler(req, res) {
   }
 
   // ── 8. Summary object ─────────────────────────────────────────────────────
-  const summary = buildBasketSummary({ full, sorted, costPerKm: COST_PER_KM });
+  const summary = buildBasketSummary({ full: verified, sorted, costPerKm: COST_PER_KM });
 
   return res.status(200).json({
-    version:        '2.3.0',
+    version:        '2.4.0',
     radiusKm:       radius,
     itemsRequested: validItems.length,
-    bestFullBasket: full[0] || null,
+    // Never a basket with old or unverified prices. Null = no verified complete basket.
+    bestFullBasket: verified[0] || null,
+    basketCounts:   { verified: verified.length, unverified: unverified.length, incomplete: partial.length },
     summary,
-    results:        sorted,
+    results:        sorted.slice(0, MAX_RESULTS),
     note: 'Items marked isFallback:true use proxy/manual prices — official XML sync pending',
     ...(manualStatus !== 'not_requested' ? {
       protectedStatus:   { manual: manualStatus === 'authorized' ? 'ok' : manualStatus },

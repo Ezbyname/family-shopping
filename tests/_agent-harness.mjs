@@ -39,18 +39,22 @@ export const seed = () => ({
 /** In-memory backend: GET/POST/PATCH with the membership rule for user tokens. */
 export function offlineBackend() {
   let db = seed(), n = 0;
+  const etag = v => 'e' + Buffer.from(JSON.stringify(v ?? null)).toString('base64url');
   const at = segs => segs.reduce((o, s) => o?.[s], db);
   return {
     reset: async () => { db = seed(); },
     dump: async () => JSON.parse(JSON.stringify(db)),
     removeMember: async (g, uid) => { delete db.groups[g].members[uid]; },
+    set: async (segs, v) => { const p = segs.slice(0, -1).reduce((o, s) => o[s], db), k = segs.at(-1); if (v === null) delete p[k]; else p[k] = v; },
     idTokenFor: uid => 'idtoken.' + uid,
-    async request({ method, segs, body, uid }) {
+    async request({ method, segs, body, uid, headers }) {
       if (uid !== null) {
         const g = segs[0] === 'groups' && segs[1] && db.groups[segs[1]];
         if (!g || !g.members?.[uid]) return Response.json({ error: 'Permission denied' }, { status: 401 });
       }
-      if (method === 'GET') return Response.json(at(segs) ?? null);
+      if (method === 'GET') return Response.json(at(segs) ?? null, { headers: headers.get('x-firebase-etag') === 'true' ? { ETag: etag(at(segs)) } : {} });
+      if (headers.get('if-match') && headers.get('if-match') !== etag(at(segs))) return Response.json({ error: 'etag mismatch' }, { status: 412 });
+      if (method === 'DELETE' || method === 'PUT') { const p = segs.slice(0, -1).reduce((o, s) => o?.[s], db); if (method === 'PUT') p[segs.at(-1)] = body; else if (p) delete p[segs.at(-1)]; return Response.json(method === 'PUT' ? body : null); }
       const node = segs.reduce((o, s) => (o[s] ??= {}), db);
       if (method === 'POST') { const id = '-synthetic' + (++n); node[id] = body; return Response.json({ name: id }); }
       if (method === 'PATCH') { Object.assign(node, body); return Response.json(body); }
@@ -60,7 +64,7 @@ export function offlineBackend() {
 }
 
 export async function runAgentSuite(label, backend) {
-  const net = { secretUsed: 0, saWrites: 0, exchanges: 0, badExchange: [], unexpected: [], failExchange: false, failLookup: false };
+  const net = { secretUsed: 0, saWrites: 0, exchanges: 0, badExchange: [], unexpected: [], failExchange: false, failLookup: false, beforeItemWrite: null };
   const uidByToken = new Map();
   globalThis.fetch = async (input, o = {}) => {
     const u = new URL(String(input)), method = o.method || 'GET', headers = new Headers(o.headers);
@@ -88,7 +92,8 @@ export async function runAgentSuite(label, backend) {
       if (sa && method !== 'GET') { net.saWrites++; return Response.json({ error: 'Permission denied' }, { status: 401 }); }
       if (net.failLookup && segs[0] === 'agentTokens') return Response.json({ error: 'down' }, { status: 503 });
       if (auth !== DB_SECRET && !sa && uid === undefined) return Response.json({ error: 'Permission denied' }, { status: 401 });
-      return backend.request({ method, segs, body: o.body ? JSON.parse(o.body) : undefined, uid: sa || auth === DB_SECRET ? null : uid });
+      if (net.beforeItemWrite && !sa && ['PUT', 'PATCH', 'DELETE'].includes(method)) { const f = net.beforeItemWrite; net.beforeItemWrite = null; await f(); }
+      return backend.request({ method, segs, headers, body: o.body ? JSON.parse(o.body) : undefined, uid: sa || auth === DB_SECRET ? null : uid });
     }
     net.unexpected.push(u.host); throw new Error('NETWORK_BLOCKED');
   };
@@ -102,11 +107,11 @@ export async function runAgentSuite(label, backend) {
     const r = { status: 200, headers: {} };
     const res = { setHeader(k, v) { r.headers[k.toLowerCase()] = v; }, status(c) { r.status = c; return res; },
       json(j) { r.body = j; bodies.push(JSON.stringify(j)); resolve(r); }, end() { resolve(r); } };
-    Promise.resolve(handler({ method, headers: key === null ? {} : { authorization: raw.auth ?? 'Bearer ' + key }, query: method === 'GET' ? p : {}, body: method === 'GET' ? undefined : (raw.body ?? p) }, res)).catch(reject);
+    Promise.resolve(handler({ method, headers: key === null ? {} : { authorization: raw.auth ?? 'Bearer ' + key }, query: raw.query ?? (method === 'GET' ? p : {}), body: method === 'GET' ? undefined : (raw.body ?? p) }, res)).catch(reject);
   });
   let pass = 0, fail = 0;
   const t = async (name, fn) => {
-    await backend.reset(); net.failExchange = net.failLookup = false;
+    await backend.reset(); net.failExchange = net.failLookup = false; net.beforeItemWrite = null;
     try { await fn(); pass++; print(`  ✅ ${name}`); } catch (e) { fail++; print(`  ❌ ${name} — ${String(e.message).split('\n')[0].slice(0, 170)}`); }
   };
   // Key order is irrelevant (the real database returns keys sorted).
@@ -169,9 +174,27 @@ export async function runAgentSuite(label, backend) {
 
   print(' Other requests');
   await t('AG-40 invalid input keeps its 400 responses', async () => { for (const [m, p] of [['GET', {}], ['POST', { groupId: A }], ['POST', { groupId: A, name: '  ' }], ['PATCH', { groupId: A, itemId: 'own' }], ['PATCH', { groupId: A, itemId: 'own', bought: 'yes' }], ['PATCH', { groupId: A, bought: true }]]) await denied(await call(m, KEY.alice, p), [400], m + JSON.stringify(p)); eq((await call('POST', KEY.alice, {}, { body: '{bad' })).status, 400, 'bad JSON'); });
-  await t('AG-41 OPTIONS 200; DELETE and PUT 405', async () => { eq((await call('OPTIONS', null)).status, 200, 'options'); for (const m of ['DELETE', 'PUT']) await denied(await call(m, KEY.alice, { groupId: A }), [405], m); });
+  await t('AG-41 OPTIONS 200 and offers DELETE; PUT 405', async () => { const o = await call('OPTIONS', null); eq(o.status, 200, 'options'); eq(/DELETE/.test(o.headers['access-control-allow-methods']), true, 'cors'); for (const m of ['PUT']) await denied(await call(m, KEY.alice, { groupId: A }), [405], m); });
   await t('AG-42 whoami confirms the key without revealing the uid', async () => { const r = await call('GET', KEY.alice, { action: 'whoami' }); eq([r.status, r.body.callerType], [200, 'personal'], 'whoami'); if (JSON.stringify(r.body).includes(UID.alice.slice(0, 6))) throw new Error('uid returned'); });
   await t('AG-43 responses are not cacheable', async () => { eq((await call('GET', KEY.alice, { groupId: A })).headers['cache-control'], 'private, no-store', 'cache-control'); });
+
+  print(' Delete one item (FS-AGENT-DELETE-001)');
+  const without = id => { const s = JSON.parse(JSON.stringify(seed())); delete s.groups[A].items[id]; return s; };
+  const del = (key, p, raw) => call('DELETE', key, p, raw);
+  await t('AG-70 delete an item not yet purchased: only that record disappears', async () => { const r = await del(KEY.alice, { groupId: A, itemId: 'own' }); eq([r.status, r.body.ok, r.body.itemId, r.body.deleted.name], [200, true, 'own', 'own item'], 'response'); eq(await backend.dump(), without('own'), 'database'); });
+  await t('AG-71 delete a purchased item', async () => { await call('PATCH', KEY.alice, { groupId: A, itemId: 'own', bought: true }); const r = await del(KEY.alice, { groupId: A, itemId: 'own' }); eq([r.status, r.body.deleted.bought], [200, true], 'response'); eq(await backend.dump(), without('own'), 'database'); });
+  await t('AG-72 identifiers in the address work for clients that send no DELETE body', async () => { for (const body of [undefined, '', null, {}]) { await backend.reset(); const r = await del(KEY.alice, {}, { query: { groupId: A, itemId: 'own' }, body: body ?? '' }); eq(r.status, 200, 'status'); eq(await backend.dump(), without('own'), 'database'); } });
+  await t('AG-73 different identifiers in address and body: 400, nothing deleted', async () => { for (const [query, body] of [[{ groupId: A, itemId: 'own' }, { groupId: A, itemId: 'odd%2e%2e' }], [{ groupId: B, itemId: 'own' }, { groupId: A, itemId: 'own' }]]) await denied(await del(KEY.alice, {}, { query, body }), [400], 'conflict'); });
+  await t('AG-74 repeated delete: 404 and nothing else changes', async () => { await del(KEY.alice, { groupId: A, itemId: 'own' }); eq((await del(KEY.alice, { groupId: A, itemId: 'own' })).status, 404, 'second'); eq(await backend.dump(), without('own'), 'database'); });
+  await t('AG-75 two deletes at the same time: both finish cleanly, one item gone', async () => { const r = await Promise.all([1, 2].map(() => del(KEY.alice, { groupId: A, itemId: 'own' }))); if (!r.every(x => [200, 404].includes(x.status)) || !r.some(x => x.status === 200)) throw new Error(r.map(x => x.status).join()); eq(await backend.dump(), without('own'), 'database'); });
+  await t('AG-76 other family, removed member, revoked and disabled key: refused', async () => { await denied(await del(KEY.alice, { groupId: B, itemId: 'v1' }), [403], 'other family'); await denied(await del(KEY.removed, { groupId: A, itemId: 'own' }), [403], 'removed'); await denied(await del(KEY.revoked, { groupId: A, itemId: 'own' }), [401], 'revoked'); await denied(await del(KEY.disabled, { groupId: A, itemId: 'own' }), [401], 'disabled'); await denied(await del(null, { groupId: A, itemId: 'own' }), [401], 'no key'); });
+  await t('AG-77 malformed, missing and traversal identifiers: 400/404, nothing deleted, never the whole list', async () => { for (const itemId of [...bad, undefined]) await denied(await del(KEY.alice, { groupId: A, itemId }), [400], 'itemId ' + JSON.stringify(itemId)?.slice(0, 40)); for (const itemId of ['%2e%2e', '%2e%2e%2f%2e%2e%2f100002%2finfo', 'missing', 'broken']) await denied(await del(KEY.alice, { groupId: A, itemId }), [400, 404], itemId); for (const groupId of [...badG, undefined]) await denied(await del(KEY.alice, { groupId, itemId: 'own' }), [400], 'groupId'); });
+  await t('AG-78 a list of ids, a name or an "all" flag never deletes anything', async () => { for (const p of [{ itemIds: ['own', 'odd%2e%2e'] }, { itemId: ['own', 'x'] }, { name: 'own item' }, { all: true }, { itemId: '*' }]) await denied(await del(KEY.alice, { groupId: A, ...p }), [400, 404], JSON.stringify(p)); });
+  await t('AG-79 database helper deletes only groups/<id>/items/<id>, and rules block another family', async () => { const { userDb } = await import('../api/_firebase-user.js'); const d = userDb(DB_URL, UID.alice);
+    for (const p of [['groups', A], ['groups', A, 'items'], ['groups', A, 'members', UID.alice], ['groups', A, 'info', 'name'], ['favorites', A, 'items', 'x'], ['groups', A, 'items', 'own', 'name']]) { let c = null; try { await d.removeItem(p); } catch (e) { c = e.code; } eq(c, 'INVALID_PATH', p.join('/')); }
+    let s = null; try { await d.removeItem(['groups', B, 'items', 'v1']); } catch (e) { s = e.status; } eq(s, 401, 'rules status'); await unchanged(); });
+  await t('AG-80 marking an item that is deleted at the same moment does not bring back an empty item', async () => { net.beforeItemWrite = () => backend.set(['groups', A, 'items', 'own'], null); eq((await call('PATCH', KEY.alice, { groupId: A, itemId: 'own', bought: true })).status, 404, 'status'); eq(await backend.dump(), without('own'), 'database'); });
+  await t('AG-81 marking keeps a change another member made at the same moment', async () => { net.beforeItemWrite = () => backend.set(['groups', A, 'items', 'own', 'qty'], 7); const r = await call('PATCH', KEY.alice, { groupId: A, itemId: 'own', bought: true }); eq([r.status, r.body.item.qty], [200, 7], 'response'); const i = (await backend.dump()).groups[A].items.own; eq([i.qty, i.bought, i.name], [7, true, 'own item'], 'stored'); });
 
   print(' Whole run');
   await t('AG-50 database secret never sent; service account never writes; no unexpected host', async () => eq([net.secretUsed, net.saWrites, net.unexpected, net.badExchange], [0, 0, [], []], 'usage'));

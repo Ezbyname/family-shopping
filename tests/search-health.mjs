@@ -12,7 +12,7 @@
  *
  *   # Full live run:
  *   BASE=https://your-preview.vercel.app \
- *   VERCEL_BYPASS=82TYgnhQCp0GjOnKrBDHae1FAP7wU8Yn \
+ *   VERCEL_BYPASS=<from your own shell, never saved> \
  *   node tests/search-health.mjs
  *
  *   # CI mode (exits 1 if P@3 < threshold):
@@ -140,7 +140,7 @@ if (!BASE) {
   console.log('Skipped (no BASE env var set).');
   console.log('Run with:');
   console.log('  BASE=https://<preview>.vercel.app \\');
-  console.log('  VERCEL_BYPASS=82TYgnhQCp0GjOnKrBDHae1FAP7wU8Yn \\');
+  console.log('  VERCEL_BYPASS=<from your own shell, never saved> \\');
   console.log('  node tests/search-health.mjs');
   console.log('\n' + BAR + '\n');
   process.exit(0);
@@ -148,6 +148,11 @@ if (!BASE) {
 
 console.log(`Base URL: ${BASE}`);
 
+// A protected Preview needs VERCEL_BYPASS from the environment. Never write the value in a file.
+if (!BYPASS && new URL(BASE).hostname !== 'family-shopping-one.vercel.app') {
+  console.error('VERCEL_BYPASS is not set. Set it in your shell to test a protected Preview. Stopping.');
+  process.exit(2);
+}
 const headers = BYPASS ? { 'x-vercel-protection-bypass': BYPASS } : {};
 const failures = [];
 let p3hits = 0, p5hits = 0, errors = 0;

@@ -342,9 +342,17 @@
       <span class="gs-action-ic">🤖</span>
       <span class="gs-action-lbl" id="agent-btn-lbl">צור מפתח חיבור</span>
     </button>
+    <button class="gs-action" id="agent-copy-key-btn" onclick="copyAgentKey()" style="display:none">
+      <span class="gs-action-ic">🔑</span>
+      <span class="gs-action-lbl">העתק מפתח בלבד</span>
+    </button>
+    <button class="gs-action" id="agent-copy-url-btn" onclick="copyAgentUrl()" style="display:none">
+      <span class="gs-action-ic">🔗</span>
+      <span class="gs-action-lbl">העתק כתובת בלבד</span>
+    </button>
     <button class="gs-action" id="agent-copy-btn" onclick="copyAgentSetup()" style="display:none">
       <span class="gs-action-ic">📋</span>
-      <span class="gs-action-lbl">העתק פרטי חיבור</span>
+      <span class="gs-action-lbl">העתק הכל, כולל הוראות לסוכן</span>
     </button>
     <button class="gs-action gs-danger" id="agent-revoke-btn" onclick="revokeAgentToken()" style="display:none">
       <span class="gs-action-ic">🗑️</span>

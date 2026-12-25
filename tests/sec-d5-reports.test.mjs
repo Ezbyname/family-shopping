@@ -6,6 +6,7 @@
 // equivalents (extracted with `git show`), scripts/d5-migrate-price-reports.mjs.
 // Firebase RULES enforcement is NOT tested here (see tests/emulator/d5-rules.emulator.mjs,
 // which uses the real RTDB emulator). Synthetic data only; markers *-PII never leave.
+import './_freshness-globals.mjs';
 import { execSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';

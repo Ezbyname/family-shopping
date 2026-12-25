@@ -8,6 +8,7 @@
 //
 // These tests extract the REAL functions from app.js (same pattern as
 // ui-fixes.test.mjs) and run them against a stubbed fetch / server.
+import './_freshness-globals.mjs';
 import { readFileSync } from 'fs';
 
 let pass = 0, fail = 0;
@@ -75,8 +76,8 @@ function fakeServer(stores) {
 }
 // Haifa-like fixture: 60 cheap stores far away (≥ 6 km), 14 pricier stores ≤ 3 km.
 const HAIFA = [
-  ...Array.from({ length: 60 }, (_, i) => ({ chainId: 'far', storeId: String(i), price: 4 + i * 0.01, distanceKm: 6 + i })),
-  ...Array.from({ length: 14 }, (_, i) => ({ chainId: 'near', storeId: String(i), price: 6 + i * 0.01, distanceKm: 0.5 + i * 0.15 })),
+  ...Array.from({ length: 60 }, (_, i) => ({ chainId: 'far', storeId: String(i), price: 4 + i * 0.01, distanceKm: 6 + i, syncedAt: Date.now() })),
+  ...Array.from({ length: 14 }, (_, i) => ({ chainId: 'near', storeId: String(i), price: 6 + i * 0.01, distanceKm: 0.5 + i * 0.15, syncedAt: Date.now() })),
 ];
 
 console.log('\nFS-LOC-DIST-001 — System-1 nearby radius');

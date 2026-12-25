@@ -7,6 +7,7 @@
 // Runs the REAL selectLocGPS, _pdUseCurrentLocation, _setLocation, _pdRefreshPrices
 // and _renderPriceDetail extracted from app.js into one shared scope (same pattern
 // as pd-no-location / nearby-distance) against a controllable geolocation stub.
+import './_freshness-globals.mjs';
 import { readFileSync } from 'fs';
 import * as pd from '../js/pd-location.js';
 
