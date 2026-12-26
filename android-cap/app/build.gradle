@@ -7,8 +7,8 @@ android {
         applicationId "com.ezbyname.familyshopping"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 30210          // 3.2.10 -> 3|02|10. Must grow with every distributed APK.
+        versionName "3.2.10"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,6 +16,7 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // The release APK is built unsigned. Signing is a separate step, with a key kept outside the repository.
     buildTypes {
         release {
             minifyEnabled false
