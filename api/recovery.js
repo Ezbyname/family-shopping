@@ -47,11 +47,26 @@ async function write(dbUrl, idToken, update) {
   return r.ok ? 'ok' : r.status === 401 || r.status === 403 ? 'denied' : 'unknown';
 }
 
-/** Families the user really belongs to now. A stale list entry must not block the change. */
+/**
+ * Families the user really belongs to now. A stale list entry must not block the change.
+ * The user's own sessions write this list and these records, so a stolen phone can make them huge:
+ * only key names are read, and `complete: false` means that not every family could be checked.
+ */
+const MAX_FAMILIES = 100;
 async function familiesOf(dbUrl, uid) {
-  const listed = Object.keys(await read(dbUrl, 'users', uid, 'groups') || {}).filter(g => GROUP_ID_RE.test(g));
-  const found  = await Promise.all(listed.map(g => read(dbUrl, 'groups', g, 'members', uid)));
-  return listed.filter((_, i) => found[i]);
+  const keys = (...segs) => restGetPrivileged(dbUrl, segs, 3_000, { shallow: true });
+  try {
+    const listed = Object.keys(await keys('users', uid, 'groups') || {}).filter(g => GROUP_ID_RE.test(g)), some = listed.slice(0, MAX_FAMILIES);
+    const found  = await Promise.all(some.map(g => keys('groups', g, 'members', uid).catch(() => undefined)));
+    return { groups: some.filter((_, i) => found[i]), unsure: some.filter((_, i) => found[i] === undefined), complete: listed.length === some.length && !found.includes(undefined) };
+  } catch (_) { return { groups: [], unsure: [], complete: false }; }
+}
+/** The user's agent key, if it is really the user's own. Deleting a key of someone else would be refused. */
+async function agentKeyOf(dbUrl, uid) {
+  try {
+    const key = await read(dbUrl, 'userAgentTokens', uid, 'token');
+    return M.isHash(key) && await read(dbUrl, 'agentTokens', key, 'uid') === uid ? key : null;
+  } catch (_) { return null; }   // the recorded key is removed in any case, and an unrecorded key is refused after a recovery
 }
 
 /** The code's record if it is the active code of a user, or the finished recovery of the same device. */
@@ -92,15 +107,21 @@ async function recover(dbUrl, body, rollout) {
   for (let attempt = 1; !hit.done; attempt++) {
     const { uid, hash, rec } = hit;
     await notTooSoon(dbUrl, uid);
-    const [groups, agent, session] = await Promise.all([familiesOf(dbUrl, uid), read(dbUrl, 'userAgentTokens', uid, 'token'), signInWithClaims(uid, { srv: 'rec' })]);
+    const [families, agentKey, session] = await Promise.all([familiesOf(dbUrl, uid), agentKeyOf(dbUrl, uid), signInWithClaims(uid, { srv: 'rec' })]);
+    // Someone holding an old session must not be able to block this change. If the notices could make it
+    // fail (families not checked, or changing under us), the change goes first and alone, the notices follow.
+    const alone = !families.complete || attempt === 3;
     // Firebase's own clock, so that the device's new sign-in can never look older than the cut-off.
     const result = await write(dbUrl, session.idToken, M.recoverUpdate({ uid, old: hash, oldCreatedAt: rec.createdAt, next, claimHash,
-      cutoff: session.authTime, agentKey: M.isHash(agent) ? agent : null, groups }));
+      cutoff: session.authTime, agentKey: alone ? null : agentKey, groups: alone ? [] : families.groups }));
     // The record decides, not the reply: a lost reply may hide a finished change.
     const now = await findCode(dbUrl, code, claimHash);
     if (!now) throw new Stop('invalid');
-    if (now.done) { hit = now; break; }
-    if (result === 'unknown' || attempt === 2) throw new Stop('unavailable');
+    if (now.done) {
+      if (alone && now.rec.claim === claimHash) await Promise.allSettled([...families.groups, ...families.unsure].map(g => write(dbUrl, session.idToken, M.recoverNotice({ uid, group: g }))));
+      hit = now; break;
+    }
+    if (result === 'unknown' || attempt === 3) throw new Stop('unavailable');
     hit = now;                                        // refused, code still active: a family or key changed meanwhile
   }
   // A cut-off device cannot reach the data, but Firebase would still let it renew or delete the
@@ -138,8 +159,10 @@ async function signedIn(req, dbUrl, op, body, rollout) {
       return groups => M.replaceCompleteUpdate({ uid, old: active.hash, next: body.next, groups }); },
   }[op]();
   if (!build) return {};
-  const [groups, session] = await Promise.all([op === 'enroll' ? [] : familiesOf(dbUrl, uid), signInWithClaims(uid, { srv: 'acct', ca: who.authTime })]);
-  const r = await write(dbUrl, session.idToken, build(groups));
+  const [families, session] = await Promise.all([op === 'enroll' ? { groups: [], complete: true } : familiesOf(dbUrl, uid), signInWithClaims(uid, { srv: 'acct', ca: who.authTime })]);
+  // A replacement that cannot be announced to every family is not opened. Cancelling only protects the user.
+  if (!families.complete && op !== 'replaceCancel') throw new Stop('unavailable');
+  const r = await write(dbUrl, session.idToken, build(families.complete ? families.groups : []));
   if (r === 'ok') return {};
   if (needsNext && (await read(dbUrl, 'userRecovery', uid))?.hash === body.next) return {};
   throw new Stop(r === 'denied' ? 'conflict' : 'unavailable');

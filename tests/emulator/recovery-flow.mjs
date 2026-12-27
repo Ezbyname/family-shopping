@@ -44,7 +44,7 @@ const FB = { 'fb/firebase-database.js': `export * from '${CDN}firebase-database.
     export const getDatabase = a => { const d = g(a), s = JSON.parse(localStorage.__sess || 'null') || { sub: localStorage.__uid, user_id: localStorage.__uid }; c(d, '127.0.0.1', ${PORT}, { mockUserToken: s }); return d; };`,
   'fb/firebase-auth.js': `let me = null; const L = [], KEY = '__sess', enc = o => btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
     const sess = () => JSON.parse(localStorage.getItem(KEY) || 'null'), user = s => s && { uid: s.user_id, isAnonymous: true, getIdToken: async () => enc({ alg: 'none', typ: 'JWT' }) + '.' + enc(s) + '.', getIdTokenResult: async () => ({ claims: s }) };
-    const A = { get currentUser() { return me; } }, tell = () => L.forEach(f => f(me));
+    const A = { get currentUser() { return me; } }, tell = () => L.forEach(f => f(me)); window.__switch = () => { me = user(sess()); tell(); };   // what Firebase does in a second tab
     export const getAuth = () => A;
     export const signInAnonymously = async () => { localStorage.__anon = +(localStorage.__anon || 0) + 1; const s = await (await fetch('/fb/anon?uid=' + localStorage.__uid + (localStorage.__anon > 1 ? 'n' + localStorage.__anon : ''))).json(); const swap = sess()?.user_id !== s.user_id && window.__hadDb; localStorage.setItem(KEY, JSON.stringify(s)); me = user(s); tell(); return { user: me }; };
     export const signInWithCustomToken = async (a, token) => { const r = await fetch('/fb/custom', { method: 'POST', body: token }); if (!r.ok) throw new Error('auth/network-request-failed'); const s = await r.json(), same = me?.uid === s.user_id; localStorage.setItem(KEY, JSON.stringify(s)); me = user(s); if (!same) tell(); return { user: me }; };
@@ -57,7 +57,7 @@ const srv = http.createServer(async (q, r) => {
   const js = (c, o) => { r.writeHead(c, { 'content-type': 'application/json' }); r.end(JSON.stringify(o)); };
   if (p === 'fb/anon') return js(200, session(u.searchParams.get('uid')));
   if (p === 'fb/alive') return js(200, !(ended[u.searchParams.get('uid')] > +u.searchParams.get('at')));
-  if (p === 'fb/custom') { const c = accept(body); return c ? js(200, session(c.uid, sec(), { ...c.claims, firebase: { sign_in_provider: 'custom', identities: {} } })) : js(400, {}); }
+  if (p === 'fb/custom') { const c = accept(body), late = lateSignIn; lateSignIn = 0; return c ? js(200, session(c.uid, sec() + late, { ...c.claims, firebase: { sign_in_provider: 'custom', identities: {} } })) : js(400, {}); }
   if (p.startsWith('api/')) { const f = p.slice(4); if (!/^[\w-]+$/.test(f) || !existsSync(new URL(`api/${f}.js`, ROOT))) return js(404, {});
     handlers[f] ??= (await import(`../../api/${f}.js`)).default;
     const res = { setHeader: (k, v) => r.setHeader(k, v), getHeader: k => r.getHeader(k), status(c) { r.statusCode = c; return res; }, json(b) { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(b)); return res; }, end: x => r.end(x) };
@@ -72,7 +72,7 @@ await new Promise(r => srv.listen(0, '127.0.0.1', r)); const BASE = `http://loca
 for (let i = 0; ; i++) { try { await real(`http://${HOST}/.json?ns=${NS}`); break; } catch (e) { if (i > 80) throw e; await sl(250); } }
 const put = await real(`http://${HOST}/.settings/rules.json?ns=${NS}`, { method: 'PUT', headers: { Authorization: 'Bearer owner' }, body: readFileSync(new URL('firebase-rules.json', ROOT), 'utf8') }); if (!put.ok) { print('ABORT rules refused'); process.exit(4); }
 
-let good = 0, bad = 0; const errs = [], codes = [], leaks = [];
+let lateSignIn = 0; let good = 0, bad = 0; const errs = [], codes = [], leaks = [];
 const br = await chromium.launch({ executablePath: process.env.BETA_CHROME });
 const until = async (f, ms = 9000) => { for (const end = Date.now() + ms; Date.now() < end;) { try { if (await f()) return true; } catch { /* page is reloading */ } await sl(120); } return false; };
 const mk = () => { const c = newCode(); codes.push(c); return c; };
@@ -198,6 +198,12 @@ const S = {
     const q = x => JSON.stringify([{ id: 'q1', uid: x.u, groupId: x.g[0], kind: 'family', barcode: '7290000000024', key: 'k1', data: { price: 3, submittedByUserId: x.u }, at: Date.now() }]);
     const x = await person(), d = await (await device(x.u, { fam: x.g[0], at: 100, ls: { priceEditQueue_v2: q(x) } })); await own('PUT', `sessionCutoff/${x.u}`, sec() - 1000); await d.open(); await d.p.waitForSelector('#account-screen[data-view="out"].active'); await sl(5000); ck('O8 cut-off phone: the waiting price is cleared, not sent', await d.ls('priceEditQueue_v2') === null && await own('GET', `manualPrices/${x.g[0]}/7290000000024`) === null);
     const y = await person(), e = await (await device(y.u, { fam: y.g[0], at: 100, ls: { priceEditQueue_v2: q(y) } })); ended[y.u] = 200; await e.open(); await e.p.waitForSelector('#account-screen[data-view="gone"].active'); await e.p.click('#account-screen [data-rc="enterCode"]'); await e.view('entry'); await e.recover(y.c); await e.view('success'); ck('O9 same user back on the same phone: the price is sent', await until(async () => (await own('GET', `manualPrices/${y.g[0]}/7290000000024/k1`))?.price === 3, 12000));
+  },
+  async S16(ck) {  // late sign-in; no connection after lost settings; two tabs; a later cut-off after a failed attempt
+    const x = await person(), d = await (await device()).open(); await d.entry(); lateSignIn = 200; const nx = await d.recover(x.c); await d.view('cut'); ck('W2 a sign-in after the deadline is not shown as success', await d.ls('fsl_recovered') === null && await d.sess() === null);
+    await d.rc('retry'); await d.view('success'); ck('W2 retry: signed in, families back, one change', (await d.sess()).user_id === x.u && (await own('GET', `userRecovery/${x.u}`)).hash === sha(nx));
+    const y = await person(), e = await (await device(y.u, { fam: y.g[0] })).open(); await e.main(); await sl(500); await e.p.evaluate(() => ['fsl_v2', 'fsl_profile', 'activeGroupId'].forEach(k => localStorage.removeItem(k))); await e.p.addInitScript(() => { const W = WebSocket; window.WebSocket = function (...a) { if (!window.__net) throw new Error('offline'); return new W(...a); }; }); await e.ctx.route(u => u.host === HOST || u.pathname.includes('.lp'), r => r.abort()); await e.p.reload(); await e.p.waitForSelector('#recovery-overlay.show[data-view="load-fail"]', { timeout: 20000 }); ck('U15 no connection: asks to try again, no empty start screen', !(await e.p.isVisible('#setup-screen.active')) && /לטעון/.test(await e.text()) && !/השחזור הצליח/.test(await e.text()));
+    const z = await person(), v = await person({ code: false }), a = await (await device(v.u, { fam: v.g[0] })).open(); await a.main(); const t2 = await a.ctx.newPage(); await t2.goto(BASE); await t2.waitForSelector('#main-screen.active'); await t2.evaluate(() => { window.__same = 1; }); await a.p.evaluate(s => { localStorage.setItem('__sess', s); localStorage.removeItem('fsl_v2'); }, JSON.stringify(session(z.u, sec()))); await t2.evaluate(() => window.__switch()); ck('O10 another tab starts again when the account changes', await until(async () => await t2.evaluate(() => window.__same === undefined && document.querySelector('#main-screen.active') !== null)));
   },
   async S13(ck) {  // dark, small phone, large text
     for (const [n, opt, css] of [['dark', { viewport: { width: 320, height: 568 } }, ''], ['large', { viewport: { width: 360, height: 640 } }, 'html{zoom:2}']]) {

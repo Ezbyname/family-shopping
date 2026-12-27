@@ -180,14 +180,14 @@ export class PrivilegedReadError extends Error {
   constructor(code, status) { super(code); this.code = code; this.status = status ?? null; }
 }
 
-export async function restGetPrivileged(dbUrl, segments, timeoutMs = 5_000) {
+export async function restGetPrivileged(dbUrl, segments, timeoutMs = 5_000, { shallow = false } = {}) {
   if (!dbUrl || !Array.isArray(segments) || !segments.length || !segments.every(isSafePathSegment)) {
     throw new PrivilegedReadError('INVALID_PATH');
   }
   const token = await getAdminToken();
   if (!token) throw new PrivilegedReadError('PRIVILEGED_AUTH_UNAVAILABLE');
   const path = segments.map(encodeURIComponent).join('/');
-  const url  = `${dbUrl.replace(/\/$/, '')}/${path}.json?access_token=${encodeURIComponent(token)}`;
+  const url  = `${dbUrl.replace(/\/$/, '')}/${path}.json?access_token=${encodeURIComponent(token)}${shallow ? '&shallow=true' : ''}`;
   let r;
   try {
     r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });

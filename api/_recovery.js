@@ -40,6 +40,8 @@ export const recoverUpdate = ({ uid, old, oldCreatedAt, next, claimHash, cutoff,
   ...event(uid, 'recovered'), ...notices(uid, 'recovered', groups),
 });
 
+export const recoverNotice = ({ uid, group }) => notices(uid, 'recovered', [group]);
+
 export const replaceRequestUpdate = ({ uid, groups }) => ({
   [`recoveryReplace/${uid}`]: { at: NOW }, ...event(uid, 'replace_requested'), ...notices(uid, 'replace_requested', groups),
 });

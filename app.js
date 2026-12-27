@@ -6284,9 +6284,18 @@ const _recoveryClient = createRecoveryClient({
   },
 });
 const _baseRecover = _recoveryClient.recover;
-_recoveryClient.recover = (...a) => { _ownRecovery = true; return _baseRecover(...a); };
+_recoveryClient.recover = async (...a) => {
+  _ownRecovery = true;
+  const r = await _baseRecover(...a);
+  if (!r.ok && !['network', 'unavailable'].includes(r.error)) _ownRecovery = false;   // certainly not done: a later cut-off is someone else's
+  return r;
+};
 
 const _readOnce = async path => { const s = await withClientTimeout(get(ref(db, path)), 8_000, 'account'); return s.exists() ? s.val() : null; };
+/** A sign-in that finished after the deadline of its token. The rules refuse it for good; the same recovery can ask for a new one. */
+async function _tooLate(user) {
+  try { const c = (await user.getIdTokenResult()).claims; return c.rxp !== undefined && !(Number(c.auth_time) <= c.rxp); } catch (_) { return false; }
+}
 const _readOwn  = async path => { try { return await _readOnce(path); } catch (e) { if (_isDenied(e)) return null; throw e; } };
 
 /** Signed-in families that really have this user as a member. Entries left behind are skipped. */
@@ -6321,7 +6330,10 @@ const _accountUi = createRecoveryUi({ t: _t, client: _recoveryClient, app: {
     _identityChanging = true;
     goOffline(db);                                 // changes still waiting in memory must not be sent under the new identity
     let user;
-    try { user = (await signInWithCustomToken(auth, token)).user; }
+    try {
+      user = (await signInWithCustomToken(auth, token)).user;
+      if (await _tooLate(user)) { await signOut(auth); throw new Error('late'); }
+    }
     catch (e) { goOnline(db); _identityChanging = false; throw e; }
     _clearLocalAccount();
     _ls.del('fsl_out'); _ls.set('fsl_uid', user.uid); _ls.set('fsl_recovered', user.uid);
@@ -6333,7 +6345,7 @@ const _accountUi = createRecoveryUi({ t: _t, client: _recoveryClient, app: {
     _clearLocalAccount(); _ls.del('fsl_out'); _ls.del('fsl_uid');
     goOnline(db);
     try { if (auth.currentUser) await signOut(auth); } catch (_) {}
-    _identityChanging = false;
+    _authUser = null; _identityChanging = false;
     showScreen('setup-screen'); switchSetupTab(tab);
     _justCreated = true;
     try { await signInAnonymously(auth); } catch (_) { toast(_t('eNetwork')); }
@@ -6381,7 +6393,9 @@ function _watchAccount(user) {
 
 /** Families and profile back from the server. false = this user has no family. Rejects without a connection. */
 async function _restoreAccount(user, { recovered = false } = {}) {
-  const uid = user.uid, data = await _readOwn(`users/${uid}`) || {};
+  // A refusal here is an error, never "no families": every live session may read its own record.
+  const uid = user.uid, own = k => _readOnce(`users/${uid}/${k}`), [groups, last, displayName, left] = await Promise.all([own('groups'), own('groupId'), own('displayName'), recovered ? own('left') : null]);
+  const data = { groups, groupId: last, displayName, left };
   const families = await _myFamilies(uid, data.groups);
   const open = families.find(f => f.id === String(data.groupId)) || families.sort((a, b) => b.at - a.at)[0];
   const me = open?.me || {};
@@ -6541,6 +6555,9 @@ onAuthStateChanged(auth, async (user) => {
   if (_identityChanging) return;
   if (user) {
     const firebaseUid = user.uid;
+    // Another tab changed the account: nothing of the previous one may stay in this page's memory.
+    if (_authUser && _authUser.uid !== firebaseUid) { _identityChanging = true; goOffline(db); location.reload(); return; }
+    if (_ls.get('fsl_uid') !== firebaseUid && await _tooLate(user)) { await signOut(auth).catch(() => {}); return; }
     if (_ls.get('fsl_out') === firebaseUid) {                       // signed out by a recovery elsewhere, unless this is a new sign-in
       if (await _isCutOffNow(user) !== false) { _accountUi.fullScreen('out'); return; }
       _ls.del('fsl_out');
@@ -6602,9 +6619,11 @@ onAuthStateChanged(auth, async (user) => {
       console.log('[auth] ✓ signed in | uid:', firebaseUid, '| no saved session');
       // R1: only the local settings were lost. The account is still here, so its family opens by itself.
       if (!_justCreated) {
-        const back = await _restoreAccount(user).catch(() => null);
-        if (back) return;
-        if (_identityChanging) return;
+        for (let back; back === undefined;) {
+          try { back = await _restoreAccount(user); }
+          catch (_) { if (_identityChanging) return; await new Promise(again => _accountUi.loadFail(() => { _accountUi.hide(); again(); }, 'loadFailPlain')); }
+          if (back || _identityChanging) return;
+        }
       }
       showScreen('setup-screen');
       showContinueIfReturning();
@@ -7459,6 +7478,7 @@ async function _flushOfflineQueue() {
   try {
     const r = await _offlineQueue.flush();
     if (r.sent)    toast('✅ מחירים ממתינים סונכרנו');
+    if (r.foreign && _ls.get('fsl_foreign_told') !== auth.currentUser.uid) { _ls.set('fsl_foreign_told', auth.currentUser.uid); toast(_t('foreignPrices')); }
     if (r.refused) toast('⚠️ מחיר שהוזן בלי חיבור לא התקבל. הזן אותו שוב אם הוא עדיין נכון');
   } catch (e) {
     console.warn('[offline queue] flush failed:', e?.code || 'error');

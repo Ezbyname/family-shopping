@@ -179,7 +179,7 @@ export function createRecoveryUi({ t, client, app }) {
         return el('div', { class: 'rc-undo' }, p(t('undoTitle')), p(t('undoBody', { name: f.name })), b, msg); })],
     [main(families.length ? 'toList' : 'close', close)], { back: toList });
   }
-  const loadFail = retry => draw('load-fail', t('failTitle'), [p(t('loadFail'))], [main('retry', retry)], { guard: 'block' });
+  const loadFail = (retry, text = 'loadFail') => draw('load-fail', t('failTitle'), [p(t(text))], [main('retry', retry)], { guard: 'block' });
 
   // ── U14, U15 full screens ──
   function fullScreen(kind) {
