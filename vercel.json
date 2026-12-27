@@ -17,6 +17,7 @@
     { "source": "/api/admin-status",    "destination": "/api/admin" },
     { "source": "/api/admin-unlock",    "destination": "/api/admin" },
     { "source": "/api/coverage",        "destination": "/api/health?coverage=1" },
+    { "source": "/api/manual-price",    "destination": "/api/health?gone=1" },
     { "source": "/api/agent-list",      "destination": "/api/agent" },
     { "source": "/api/agent-add-item",  "destination": "/api/agent" },
     { "source": "/api/agent-check-item","destination": "/api/agent" },

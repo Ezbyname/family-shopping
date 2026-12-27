@@ -6,7 +6,7 @@ import { __resetAdminTokenForTests } from '../api/_firebase.js';
 import { __setIdTokenVerifierForTests } from '../api/_auth.js';
 import prices, { _resetStoreCache } from '../api/prices.js';
 import basket from '../api/basket-compare.js';
-import manualPrice from '../api/manual-price.js';
+import { manualPrice } from './_sec-harness.mjs';
 import * as lkg from '../api/_search-lkg-config.js';
 
 const R = makeRunner('Suite H — Security response validation');
@@ -48,7 +48,7 @@ await R.t('H-03', 'internal exception text not exposed (barcode-mode read failur
 });
 await R.t('H-04', 'search-mode and manual-price error paths use generic codes (source check)', async () => {
   const src = readFileSync(new URL('../api/prices.js', import.meta.url), 'utf8');
-  const mp  = readFileSync(new URL('../api/manual-price.js', import.meta.url), 'utf8');
+  const mp  = readFileSync(new URL('../api/health.js', import.meta.url), 'utf8').match(/if \(req\.query\?\.gone[\s\S]*?\n  \}\r?\n/)[0];
   return { ok: !/error:\s*e\.message/.test(src) && src.includes("error: 'search_failed'") && !/e\.message/.test(mp.replace(/^\s*\/\/.*$/gm, '')) };
 });
 await R.t('H-05', 'no ID token, admin access token, JWT assertion or private key in any response or log line', async () => {

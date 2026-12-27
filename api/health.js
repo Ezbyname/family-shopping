@@ -35,6 +35,12 @@ async function coverageHandler(req, res, dbUrl) {
 
 export default async function handler(req, res) {
   setCors(res);
+  // /api/manual-price (disabled since PROD-AUTH-002) is answered here through a rewrite, so that the
+  // project stays within 12 functions. Nothing is parsed, read or written.
+  if (req.query?.gone === '1') {
+    if (req.method === 'OPTIONS') return res.status(204).end();
+    return res.status(410).json({ error: 'endpoint_disabled', message: 'This endpoint is no longer available' });
+  }
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   const dbUrl = getDbUrl();

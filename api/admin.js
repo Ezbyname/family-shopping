@@ -5,7 +5,8 @@
 // POST /api/admin  → validates PIN and grants admin session (requires Firebase ID token + admin role + ADMIN_PIN)
 
 import { timingSafeEqual, createHash } from 'crypto';
-import { getDB, checkOrigin }          from './_firebase.js';
+import { getDB, checkOrigin, getDbUrl } from './_firebase.js';
+import { sessionState }                from './_auth.js';
 
 const ADMIN_PIN      = process.env.ADMIN_PIN;
 const _failMap       = new Map();
@@ -45,6 +46,10 @@ async function initDbAndVerifyToken(req) {
   let decoded;
   try { decoded = await getAuth().verifyIdToken(idToken); }
   catch { throw Object.assign(new Error('Access denied'), { status: 401 }); }
+  // 3.2.11: a session from before the user's last recovery, or a late sign-in token, is refused.
+  if (decoded.rxp !== undefined && !(decoded.auth_time <= decoded.rxp)) throw Object.assign(new Error('Access denied'), { status: 401 });
+  const s = await sessionState(getDbUrl(), decoded.uid, decoded.auth_time);
+  if (s !== 'ok') throw Object.assign(new Error('Access denied'), { status: s === 'revoked' ? 401 : 503 });
   return { db, uid: decoded.uid };
 }
 

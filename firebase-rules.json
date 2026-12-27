@@ -13,7 +13,7 @@
       "events": {
         "$date": {
           ".read":  false,
-          ".write": "auth !== null",
+          ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val())",
           "$entry": {
             ".validate": "newData.hasChildren(['event', 'ts', 'group', 'platform'])
               && newData.child('event').isString()
@@ -40,8 +40,8 @@
     // ── User price overrides ──────────────────────────────────────────────────
     "userPriceOverrides": {
       "$userId": {
-        ".read":  "auth !== null && auth.uid === $userId",
-        ".write": "auth !== null && auth.uid === $userId"
+        ".read":  "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $userId",
+        ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $userId"
       }
     },
 
@@ -50,27 +50,31 @@
       "$groupId": {
         // RG-03 (3.2.8): there is NO group-level .write. Every write is granted per child,
         // so no ancestor grant can bypass the membership rules below.
-        ".read": "auth !== null && root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".read": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
         // Group info: members only (no public read). Created only atomically with the
         // creator's own member record, and only when the group does not exist at all.
         "info": {
-          ".write": "auth !== null && (root.child('groups').child($groupId).child('members').hasChild(auth.uid) || (!data.parent().exists() && newData.parent().child('members').child(auth.uid).exists()))"
+          ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && (root.child('groups').child($groupId).child('members').hasChild(auth.uid) || (!data.parent().exists() && newData.parent().child('members').child(auth.uid).exists()))"
         },
         "members": {
           "$uid": {
             // Own record only: (a) existing member (update / leave); (b) brand-new group created
             // atomically with its info; (c) valid unused unexpired invite for THIS group, issuer
             // still a member, consumed (usedBy = auth.uid) in the same atomic update.
-            ".write": "auth !== null && $uid === auth.uid && (data.exists() || (!root.child('groups').child($groupId).exists() && newData.parent().parent().child('info').exists()) || (newData.child('invite').isString() && root.child('groupInvites').child(newData.child('invite').val()).child('g').val() === $groupId && root.child('groupInvites').child(newData.child('invite').val()).child('exp').val() > now && !root.child('groupInvites').child(newData.child('invite').val()).child('usedBy').exists() && root.child('groups').child($groupId).child('members').hasChild(root.child('groupInvites').child(newData.child('invite').val()).child('by').val()) && newData.parent().parent().parent().parent().child('groupInvites').child(newData.child('invite').val()).child('usedBy').val() === auth.uid))",
+            ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && $uid === auth.uid && ((data.exists() && (newData.exists() || !root.child('userRecovery').child(auth.uid).exists() || newData.parent().parent().child('left').child(auth.uid).val() === now)) || (!data.exists() && newData.exists() && !newData.child('invite').exists() && root.child('groups').child($groupId).child('left').child(auth.uid).exists() && root.child('groups').child($groupId).child('left').child(auth.uid).val() > now - 2592000000 && root.child('sessionCutoff').child(auth.uid).exists() && root.child('groups').child($groupId).child('left').child(auth.uid).val() < root.child('sessionCutoff').child(auth.uid).val() * 1000 + 1000) || (!root.child('groups').child($groupId).exists() && newData.parent().parent().child('info').exists()) || (newData.child('invite').isString() && root.child('groupInvites').child(newData.child('invite').val()).child('g').val() === $groupId && root.child('groupInvites').child(newData.child('invite').val()).child('exp').val() > now && (!root.child('sessionCutoff').child(root.child('groupInvites').child(newData.child('invite').val()).child('by').val()).exists() || root.child('groupInvites').child(newData.child('invite').val()).child('at').val() >= root.child('sessionCutoff').child(root.child('groupInvites').child(newData.child('invite').val()).child('by').val()).val() * 1000 + 1000) && !root.child('groupInvites').child(newData.child('invite').val()).child('usedBy').exists() && root.child('groups').child($groupId).child('members').hasChild(root.child('groupInvites').child(newData.child('invite').val()).child('by').val()) && newData.parent().parent().parent().parent().child('groupInvites').child(newData.child('invite').val()).child('usedBy').val() === auth.uid))",
             "id":     { ".validate": "newData.val() === $uid" },
             "userId": { ".validate": "newData.val() === $uid" },
             "role":   { ".validate": "newData.val() === 'member' || newData.val() === data.val()" },
             "invite": { ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())" }
           }
         },
+        // R1 (3.2.11): time of the member's own departure. Written together with leaving, so that a
+        // departure made by a device that was later cut off can be undone for 30 days.
+        "left": { "$uid": {
+          ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && $uid === auth.uid && newData.val() === now && root.child('groups').child($groupId).child('members').hasChild(auth.uid)" } },
         // Shopping-list items and every other group child: members only.
         "$other": {
-          ".write": "auth !== null && root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+          ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
         }
       }
     },
@@ -81,15 +85,17 @@
     // may revoke (delete). Consumed only together with the joiner's own member record.
     "groupInvites": {
       "$token": {
-        ".read": "auth !== null",
-        ".write": "auth !== null && ((!data.exists() && newData.child('by').val() === auth.uid && root.child('groups').child(newData.child('g').val()).child('members').hasChild(auth.uid)) || (data.exists() && !newData.exists() && root.child('groups').child(data.child('g').val()).child('members').hasChild(auth.uid)))",
+        ".read": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val())",
+        ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && ((!data.exists() && newData.child('by').val() === auth.uid && root.child('groups').child(newData.child('g').val()).child('members').hasChild(auth.uid)) || (data.exists() && !newData.exists() && root.child('groups').child(data.child('g').val()).child('members').hasChild(auth.uid)))",
         ".validate": "$token.matches(/^[A-Za-z0-9_-]{22}$/) && newData.hasChildren(['g', 'n', 'by', 'exp'])",
         "g":   { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{6}$/)" },
         "n":   { ".validate": "newData.isString() && newData.val().length <= 40" },
         "by":  { ".validate": "newData.isString()" },
+        // R1: server time of issue. An invitation without it dies when its issuer recovers.
+        "at":  { ".validate": "newData.isNumber() && (newData.val() === now || newData.val() === data.val())" },
         "exp": { ".validate": "newData.isNumber() && (data.exists() || (newData.val() > now && newData.val() <= now + 604800000))" },
         "usedBy": {
-          ".write": "auth !== null && !data.exists() && newData.val() === auth.uid && data.parent().child('exp').val() > now && !root.child('groups').child(data.parent().child('g').val()).child('members').hasChild(auth.uid) && newData.parent().parent().parent().child('groups').child(data.parent().child('g').val()).child('members').child(auth.uid).child('invite').val() === $token",
+          ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && !data.exists() && newData.val() === auth.uid && data.parent().child('exp').val() > now && !root.child('groups').child(data.parent().child('g').val()).child('members').hasChild(auth.uid) && newData.parent().parent().parent().child('groups').child(data.parent().child('g').val()).child('members').child(auth.uid).child('invite').val() === $token",
           ".validate": "newData.isString() && data.parent().exists()"
         },
         "$other": { ".validate": false }
@@ -99,32 +105,36 @@
     // ── Manual family prices ──────────────────────────────────────────────────
     "manualPrices": {
       "$groupId": {
-        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
-        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+        ".read":  "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
       }
     },
 
     // ── User profiles ─────────────────────────────────────────────────────────
     "users": {
       "$uid": {
-        ".read":  "auth !== null && auth.uid === $uid",
-        ".write": "auth !== null && auth.uid === $uid"
+        ".read":  "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $uid",
+        // R1: this list tells the recovery server which families to notify. An entry cannot be
+        // removed while the user is still a member of that family.
+        "groups": { "$g": {
+          ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $uid && (newData.exists() || !newData.parent().parent().parent().parent().child('groups').child($g).child('members').child(auth.uid).exists())" } },
+        "$other": { ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $uid" }
       }
     },
 
     // ── Notifications ─────────────────────────────────────────────────────────
     "notifications": {
       "$groupId": {
-        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
-        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+        ".read":  "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
       }
     },
 
     // ── Favorites ─────────────────────────────────────────────────────────────
     "favorites": {
       "$groupId": {
-        ".read":  "root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
-        ".write": "root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
+        ".read":  "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)"
       }
     },
 
@@ -134,8 +144,8 @@
     // No service-account write exists anywhere: the agent API writes as the key's owner.
     "userAgentTokens": {
       "$uid": {
-        ".read":  "auth !== null && auth.uid === $uid",
-        ".write": "auth !== null && auth.uid === $uid",
+        ".read":  "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $uid",
+        ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $uid",
         ".validate": "newData.hasChildren(['token', 'createdAt'])",
         "token":     { ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{64}$/)" },
         "createdAt": { ".validate": "newData.isNumber()" },
@@ -145,10 +155,77 @@
     "agentTokens": {
       "$token": {
         ".read": false,
-        ".write": "auth !== null && $token.matches(/^[0-9a-f]{64}$/) && (!data.exists() || data.child('uid').val() === auth.uid) && (!newData.exists() || newData.child('uid').val() === auth.uid)",
+        ".write": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && $token.matches(/^[0-9a-f]{64}$/) && (!data.exists() || data.child('uid').val() === auth.uid) && (!newData.exists() || (newData.child('uid').val() === auth.uid && newData.parent().parent().child('userAgentTokens').child(auth.uid).child('token').val() === $token))",
         ".validate": "newData.hasChildren(['uid'])",
         "uid":    { ".validate": "newData.val() === auth.uid" },
         "$other": { ".validate": false }
+      }
+    },
+
+    // ── Account recovery ── R1 (3.2.11) ───────────────────────────────────────
+    // Written only by api/recovery.js, signed in as the user with a short session marked
+    //   srv 'acct' = on behalf of a signed-in session, whose own sign-in time is `ca`;
+    //   srv 'rec'  = after checking a recovery code.
+    // An ordinary session has no `srv` and is refused, whatever it sends. The rules repeat every
+    // condition (time, single use, rollout) and do not rely on the server.
+    // The mark counts for 60 seconds after that sign-in, also if the session is renewed.
+    "recoveryRollout": { ".read": false, ".write": false },
+    // recoveryCodes/{sha256} -> { uid, createdAt [, usedAt, claim, next] }. Codes are never stored.
+    "recoveryCodes": {
+      "$hash": {
+        ".read": false,
+        ".write": "auth !== null && auth.token.auth_time * 1000 > now - 60000 && (auth.token.srv === 'rec' || (auth.token.srv === 'acct' && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.ca >= root.child('sessionCutoff').child(auth.uid).val()))) && $hash.matches(/^[0-9a-f]{64}$/) && ((!data.exists() && newData.child('uid').val() === auth.uid && newData.child('createdAt').val() === now && !newData.child('usedAt').exists() && newData.parent().parent().child('userRecovery').child(auth.uid).child('hash').val() === $hash) || (data.child('uid').val() === auth.uid && root.child('userRecovery').child(auth.uid).child('hash').val() === $hash && ((auth.token.srv === 'rec' && newData.child('uid').val() === auth.uid && newData.child('usedAt').val() === now && newData.child('createdAt').val() === data.child('createdAt').val() && newData.child('claim').isString() && newData.child('claim').val().matches(/^[0-9a-f]{64}$/) && newData.parent().parent().child('userRecovery').child(auth.uid).child('hash').val() === newData.child('next').val() && newData.child('next').val() !== $hash) || (auth.token.srv === 'acct' && !newData.exists() && newData.parent().parent().child('userRecovery').child(auth.uid).child('hash').val() !== $hash))))"
+      }
+    },
+    // userRecovery/{uid} -> { hash, createdAt, how }: exactly one active code; it can only be replaced.
+    "userRecovery": {
+      "$uid": {
+        ".read": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $uid",
+        ".write": "auth !== null && auth.uid === $uid && auth.token.auth_time * 1000 > now - 60000 && (auth.token.srv === 'rec' || (auth.token.srv === 'acct' && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.ca >= root.child('sessionCutoff').child(auth.uid).val()))) && newData.exists() && (((root.child('recoveryRollout').child('enroll').val() === 'all' || (root.child('recoveryRollout').child('enroll').val() === 'list' && root.child('recoveryRollout').child('allow').child(auth.uid).val() === true)) && auth.token.srv === 'acct' && (!data.exists() || (root.child('recoveryReplace').child(auth.uid).child('at').val() <= now - 259200000 && root.child('recoveryReplace').child(auth.uid).child('at').val() > now - 864000000 && !newData.parent().parent().child('recoveryReplace').child(auth.uid).exists()))) || ((root.child('recoveryRollout').child('recover').val() === 'all' || (root.child('recoveryRollout').child('recover').val() === 'list' && root.child('recoveryRollout').child('allow').child(auth.uid).val() === true)) && auth.token.srv === 'rec' && data.exists() && (!root.child('sessionCutoff').child(auth.uid).exists() || root.child('sessionCutoff').child(auth.uid).val() * 1000 < now - 900000) && newData.parent().parent().child('recoveryCodes').child(data.child('hash').val()).child('usedAt').val() === now && newData.parent().parent().child('sessionCutoff').child(auth.uid).val() * 1000 > now - 30000 && !newData.parent().parent().child('userAgentTokens').child(auth.uid).exists() && !newData.parent().parent().child('recoveryReplace').child(auth.uid).exists()))",
+        ".validate": "newData.hasChildren(['hash', 'createdAt', 'how']) && root.child('recoveryCodes').child(newData.child('hash').val()).val() === null && newData.parent().parent().child('recoveryCodes').child(newData.child('hash').val()).child('uid').val() === auth.uid",
+        "hash":      { ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{64}$/)" },
+        "createdAt": { ".validate": "newData.val() === now" },
+        "how":       { ".validate": "newData.val() === 'enroll' || newData.val() === 'recover' || newData.val() === 'replace'" },
+        "$other":    { ".validate": false }
+      }
+    },
+    // sessionCutoff/{uid} = seconds. Sessions that signed in earlier are refused everywhere above.
+    // A refused session may still read its own value, so that the app can explain why.
+    "sessionCutoff": {
+      "$uid": {
+        ".read": "auth !== null && auth.uid === $uid",
+        ".write": "auth !== null && auth.uid === $uid && auth.token.srv === 'rec' && newData.isNumber() && newData.val() * 1000 > now - 30000 && newData.val() * 1000 <= now + 5000 && (!data.exists() || newData.val() > data.val()) && newData.parent().parent().child('userRecovery').child(auth.uid).child('hash').val() !== root.child('userRecovery').child(auth.uid).child('hash').val()"
+      }
+    },
+    // recoveryReplace/{uid} -> { at }: a lost code can be replaced 72 h after the request, for 7 days.
+    "recoveryReplace": {
+      "$uid": {
+        ".read": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $uid",
+        ".write": "auth !== null && auth.uid === $uid && auth.token.auth_time * 1000 > now - 60000 && (auth.token.srv === 'rec' || (auth.token.srv === 'acct' && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.ca >= root.child('sessionCutoff').child(auth.uid).val()))) && (!newData.exists() || ((root.child('recoveryRollout').child('enroll').val() === 'all' || (root.child('recoveryRollout').child('enroll').val() === 'list' && root.child('recoveryRollout').child('allow').child(auth.uid).val() === true)) && auth.token.srv === 'acct' && root.child('userRecovery').child(auth.uid).exists() && (!data.exists() || data.child('at').val() <= now - 864000000)))",
+        ".validate": "newData.child('at').val() === now",
+        "$other": { ".validate": "$other === 'at'" }
+      }
+    },
+    // accountEvents/{uid}: append-only history; the owner may delete entries older than 12 months.
+    "accountEvents": {
+      "$uid": {
+        ".read": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && auth.uid === $uid",
+        "$id": {
+          ".write": "auth !== null && auth.uid === $uid && ((!data.exists() && auth.token.auth_time * 1000 > now - 60000 && (auth.token.srv === 'rec' || (auth.token.srv === 'acct' && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.ca >= root.child('sessionCutoff').child(auth.uid).val())))) || (data.exists() && !newData.exists() && data.child('at').val() < now - 31536000000 && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val())))",
+          ".validate": "newData.child('at').val() === now && newData.child('type').isString() && newData.child('type').val().matches(/^(enrolled|recovered|replace_requested|replace_cancelled|replaced)$/)",
+          "$other": { ".validate": "$other === 'at' || $other === 'type'" }
+        }
+      }
+    },
+    // securityNotices/{groupId}: written only by the recovery server; members read; nobody edits.
+    "securityNotices": {
+      "$groupId": {
+        ".read": "auth !== null && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val()) && root.child('groups').child($groupId).child('members').hasChild(auth.uid)",
+        "$id": {
+          ".write": "auth !== null && root.child('groups').child($groupId).child('members').hasChild(auth.uid) && ((!data.exists() && newData.child('uid').val() === auth.uid && auth.token.auth_time * 1000 > now - 60000 && (auth.token.srv === 'rec' || (auth.token.srv === 'acct' && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.ca >= root.child('sessionCutoff').child(auth.uid).val())))) || (data.exists() && !newData.exists() && data.child('at').val() < now - 31536000000 && (auth.token.rxp === null || auth.token.auth_time <= auth.token.rxp) && (!root.child('sessionCutoff').child(auth.uid).exists() || auth.token.auth_time >= root.child('sessionCutoff').child(auth.uid).val())))",
+          ".validate": "newData.child('at').val() === now && newData.child('uid').isString() && newData.child('type').isString() && newData.child('type').val().matches(/^(recovered|replace_requested|replace_cancelled|replaced)$/)",
+          "$other": { ".validate": "$other === 'at' || $other === 'type' || $other === 'uid'" }
+        }
       }
     },
 

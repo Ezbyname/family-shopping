@@ -18,6 +18,7 @@
 //     mirror firebase-admin error codes.
 import http from 'node:http';
 import https from 'node:https';
+import { readFileSync } from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
 
 export const DB_URL   = 'https://sec-test-db.invalid';
@@ -192,6 +193,15 @@ export function syntheticVerifier(token) {
     case TOKEN.badUid:      return { uid: '../evil' };
     default:                throw err('auth/argument-error');
   }
+}
+
+// /api/manual-price is answered by api/health.js through a rewrite (3.2.11, 12-function limit). This is the
+// request exactly as the platform passes it on: the caller's own query cannot remove the rewrite's parameter.
+const _mp = new URL(JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')).rewrites.find(r => r.source === '/api/manual-price')?.destination || '/none', 'https://x.invalid');
+export async function manualPrice(req, res) {
+  if (_mp.pathname !== '/api/health') throw new Error('rewrite missing');
+  const { default: health } = await import('../api/health.js');
+  return health({ ...req, query: { ...(req.query || {}), ...Object.fromEntries(_mp.searchParams) } }, res);
 }
 
 // ── Request/response helpers ─────────────────────────────────────────────────

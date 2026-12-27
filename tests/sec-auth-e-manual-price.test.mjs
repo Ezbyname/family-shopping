@@ -1,8 +1,8 @@
 // tests/sec-auth-e-manual-price.test.mjs — PROD-AUTH-002 Suite E: /api/manual-price disabled (D4).
-import { readFileSync } from 'node:fs';
-import { reset, state, call, bearer, TOKEN, UID, GROUP_A, BC_MANUAL, makeRunner, syntheticVerifier, captured } from './_sec-harness.mjs';
+// 3.2.11: the address is answered by api/health.js through a rewrite in vercel.json (12-function limit).
+import { readFileSync, existsSync } from 'node:fs';
+import { reset, state, call, bearer, TOKEN, UID, GROUP_A, BC_MANUAL, makeRunner, syntheticVerifier, captured, manualPrice } from './_sec-harness.mjs';
 import { __setIdTokenVerifierForTests } from '../api/_auth.js';
-import manualPrice from '../api/manual-price.js';
 
 const R = makeRunner('Suite E — Disabled manual-price write endpoint (D4)');
 __setIdTokenVerifierForTests(syntheticVerifier);
@@ -41,9 +41,11 @@ await R.t('E-05', 'controlled output: no internal exception text, no echo of sub
                !t.includes('spoof') && !t.includes(UID.alice) && !captured.some(l => l.includes('spoof')) };
 });
 await R.t('E-06', 'source no longer references getDB / db.ref / .set( (static containment check)', async () => {
-  const src = readFileSync(new URL('../api/manual-price.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../api/health.js', import.meta.url), 'utf8').replace(/\r/g, '')
     .split('\n').filter(l => !l.trim().startsWith('//')).join('\n');
-  return { ok: !/getDB|\.ref\(|\.set\(|restGet|getAdminToken/.test(src) };
+  const body = src.slice(src.indexOf('export default')), before = body.slice(0, body.indexOf("status(410)"));
+  return { ok: !existsSync(new URL('../api/manual-price.js', import.meta.url)) && body.includes('status(410)') &&
+    !/getDB|getDbUrl|\.ref\(|\.set\(|restGet|getAdminToken|req\.body/.test(before) };
 });
 await R.t('E-07', 'OPTIONS preflight → 204 with no side effects', async () => {
   reset(); const r = await call(manualPrice, { method: 'OPTIONS' });

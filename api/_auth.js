@@ -95,7 +95,7 @@ export function extractBearer(req) {
 
 /**
  * Verify the caller. Returns one of:
- *   { state: 'ok', uid } | { state: 'missing' } | { state: 'invalid' } | { state: 'unavailable' }
+ *   { state: 'ok', uid, authTime } | { state: 'missing' } | { state: 'invalid' } | { state: 'unavailable' }
  */
 export async function authenticateCaller(req) {
   const b = extractBearer(req);
@@ -106,9 +106,26 @@ export async function authenticateCaller(req) {
     const decoded = await withTimeout(Promise.resolve().then(() => verify(b.token)), VERIFY_TIMEOUT_MS);
     const uid = decoded && typeof decoded.uid === 'string' ? decoded.uid : null;
     if (!uid || !UID_RE.test(uid)) return { state: 'invalid' };
-    return { state: 'ok', uid };
+    const authTime = Number(decoded.auth_time);
+    // 3.2.11: a sign-in token issued by a recovery counts for 60 seconds only (same check in the rules).
+    if (decoded.rxp !== undefined && !(authTime <= decoded.rxp)) return { state: 'invalid' };
+    return { state: 'ok', uid, authTime: Number.isFinite(authTime) ? authTime : null };
   } catch (e) {
     return INVALID_TOKEN_CODES.has(e?.code) ? { state: 'invalid' } : { state: 'unavailable' };
+  }
+}
+
+/**
+ * 3.2.11: is this session older than the user's last recovery? 'ok' | 'revoked' | 'unavailable'.
+ * The rules enforce the same cut-off, but the server reads protected data with its own account.
+ */
+export async function sessionState(dbUrl, uid, authTime) {
+  try {
+    const cutoff = await restGetPrivileged(dbUrl, ['sessionCutoff', uid], MEMBER_TIMEOUT_MS);
+    if (cutoff === null || cutoff === undefined) return 'ok';
+    return typeof cutoff === 'number' && typeof authTime === 'number' && authTime >= cutoff ? 'ok' : 'revoked';
+  } catch (_) {
+    return 'unavailable';
   }
 }
 
@@ -197,6 +214,13 @@ export async function authorizeProtectedScopes(req, dbUrl, requested = {}) {
     return result;   // public data only
   }
   const uid = authn.uid;
+  const session = await sessionState(dbUrl, uid, authn.authTime);
+  if (session === 'revoked') return reject(401, 'auth_invalid', 'Authentication failed');
+  if (session === 'unavailable') {
+    if (wantsUser)  result.status.overrides = 'unavailable';
+    if (wantsGroup) result.status.manual    = 'unavailable';
+    return result;   // public data only
+  }
   result.scope.uid = uid;
 
   // 3. Personal scope: identity must match (no I/O).

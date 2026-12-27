@@ -23,7 +23,7 @@ import { __resetAdminTokenForTests } from '../api/_firebase.js';
 import { __setIdTokenVerifierForTests, extractBearer } from '../api/_auth.js';
 import prices, { _resetStoreCache } from '../api/prices.js';
 import basket from '../api/basket-compare.js';
-import manualPrice from '../api/manual-price.js';
+import { manualPrice } from './_sec-harness.mjs';
 import * as apiAuth from '../js/api-auth.js';
 import * as pdCur from '../js/pd-location.js';
 
