@@ -16,10 +16,13 @@ import { INVITE_ROOT, INVITE_MSG, newInviteToken, inviteLink, parseInviteInput, 
          inviteStatus, buildJoinUpdate, buildCreateUpdate, newGroupId } from './js/group-invites.js';
 import { selectFirebaseConfig } from './js/firebase-env.js';
 import { createOfflineQueue } from './js/offline-queue.js';
+import { createRecoveryClient, dueReminder, replaceState, isCutOff, DAY } from './js/account-recovery.js';
+import { recoveryText } from './js/strings-recovery.js';
+import { createRecoveryUi } from './js/recovery-ui.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getDatabase, ref, set, get, push, onValue, update, remove, serverTimestamp }
+import { getDatabase, ref, set, get, push, onValue, update, remove, serverTimestamp, goOffline, goOnline }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
-import { getAuth, signInAnonymously, onAuthStateChanged }
+import { getAuth, signInAnonymously, signInWithCustomToken, signOut, onAuthStateChanged }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 // RG-07: Firebase project chosen from the EXACT host (js/firebase-env.js). Unknown host → fail closed.
@@ -35,7 +38,7 @@ const db  = getDatabase(app);
 // ── APP VERSION ────────────────────────────────────────────────────────────
 // Single source of truth for the frontend build. BUMP on every shipped fix so
 // "which build am I running?" is answerable from the UI (group/settings sheet).
-const APP_VERSION = '3.2.10';   // 2026-12: per-price freshness (FS-OPS-005-A), agent delete, stable beta
+const APP_VERSION = '3.2.11';   // 2026-12: account recovery (R1), offline prices bound to their owner
 
 // ── DEPARTMENT GROUPING (Stage 4) ──────────────────────────────────────────
 import { DEPARTMENTS, DEPT_OVERRIDES, DEPT_KEYWORDS, _normText, getItemDepartment } from './js/product-taxonomy.js';
@@ -100,8 +103,8 @@ async function upsertUserProfile(uid) {
     // on this device" until a server timestamp is available).
     await update(ref(db, `users/${uid}`), {
       userId:           uid,
-      displayName:      myName  || null,
-      groupId:          groupId || null,
+      ...(myName  ? { displayName: myName } : {}),     // an empty device never erases what is stored
+      ...(groupId ? { groupId }             : {}),
       lastSeen:         now,
       appVersion:       APP_VERSION,
       migrationVersion: 1,
@@ -241,11 +244,14 @@ function _cleanRecords(v){
 }
 function showScreen(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active')}
 
-function saveLocal(){localStorage.setItem('fsl_v2',JSON.stringify({myName,myId,groupId,groupName}))}
+function saveLocal(){
+  localStorage.setItem('fsl_v2',JSON.stringify({myName,myId,groupId,groupName}));
+  if(myId&&!/^u_\d+$/.test(myId)) localStorage.setItem('fsl_uid',myId);   // R1: this device belongs to an account
+}
 
 // ── SETUP SCREEN TAB SWITCHER ──
 window.switchSetupTab = function(tab) {
-  ['create','join'].forEach(t => {
+  ['create','join','have'].forEach(t => {
     document.getElementById(`stab-${t}`)?.classList.toggle('active', t === tab);
     document.getElementById(`spane-${t}`)?.classList.toggle('active', t === tab);
   });
@@ -512,6 +518,7 @@ function connectToGroup(){
   setTimeout(updateHeaderAvatar, 300);
   // Attach hidden admin long-press gesture (silently no-ops for non-admins)
   setTimeout(initAdminGesture, 600);
+  setTimeout(_maybeRemind, 8000);
   // Check sync health — warn users if prices are stale (>24 h since last successful sync)
   setTimeout(checkSyncHealth, 4000);
 
@@ -2289,7 +2296,8 @@ window.copyCode = async function() {
   let inviteUrl;
   try {
     const token = newInviteToken();
-    await set(ref(db, `${INVITE_ROOT}/${token}`), buildInviteRecord({ groupId, groupName, uid: myId }));
+    const record = buildInviteRecord({ groupId, groupName, uid: myId }), put = rec => set(ref(db, `${INVITE_ROOT}/${token}`), rec);
+    await put({ ...record, at: serverTimestamp() }).catch(e => { if (!_isDenied(e)) throw e; return put(record); });   // second try: rules without `at`
     inviteUrl = inviteLink(location.origin, token);
   } catch (e) {
     console.error('[invite] create_failed:', _isDenied(e) ? 'PERMISSION_DENIED' : 'error');
@@ -2359,7 +2367,10 @@ window.doShare=function(){
 };
 
 window.closeOL=function(e,id){if(e.target===document.getElementById(id))closeOL2(id)};
-window.closeOL2=function(id){document.getElementById(id).classList.remove('show')};
+window.closeOL2=function(id){
+  if(id==='recovery-overlay'){_accountUi.close();return;}   // asks first when a code is on the screen (also the phone's Back button)
+  document.getElementById(id).classList.remove('show');
+};
 
 window.toast=function(msg){
   const t=document.getElementById('toast');
@@ -5307,7 +5318,7 @@ function attachGroupListeners() {
     renderGroupDropdown();
   });
 
-  _groupListeners.push(unsubItems, unsubMembers, unsubPrices, unsubFavs, unsubMyGroups);
+  _groupListeners.push(unsubItems, unsubMembers, unsubPrices, unsubFavs, unsubMyGroups, _watchNotices());
   console.log('[multi-group] listeners attached for', groupId);
 
   // Start notification listener for new group
@@ -5372,17 +5383,23 @@ async function ensureGroupMembership(gId, gName) {
     saveLocal();
   }
 
-  const m = myProfile || {};
-
   // ── 3. RG-03: refresh our OWN EXISTING member record only. A missing record means the
   //    membership was lost (left elsewhere / revoked): never recreate it — rejoining needs a
   //    new invitation (the rules enforce the same; this avoids any silent self-restore).
   try {
     const mine = await get(ref(db, `groups/${gId}/members/${realUid}`));
     if (!mine.exists()) throw new Error('PERMISSION_DENIED: membership missing');
+    // R1: a device without a local name or picture takes them from the family and never erases them.
+    const stored = mine.val();
+    if (!myName) myName = stored.displayName || stored.name || '';
+    if (!myProfile?.avatarValue && stored.avatarValue) {
+      myProfile = { displayName: myName, avatarType: stored.avatarType || 'emoji', avatarValue: stored.avatarValue, avatarEmoji: stored.avatarEmoji || null };
+      localStorage.setItem('fsl_profile', JSON.stringify(myProfile));
+    }
+    const m = myProfile || {};
     await update(ref(db, `groups/${gId}/members/${realUid}`), {
       userId:      realUid,
-      displayName: myName,
+      ...(myName ? { displayName: myName } : {}),
       avatarType:  m.avatarType  || 'emoji',
       avatarValue: m.avatarValue || '👤',
       avatarEmoji: m.avatarEmoji || null,
@@ -5403,7 +5420,7 @@ async function ensureGroupMembership(gId, gName) {
   } catch(e) {
     _membershipOk = false;
     console.warn('[multi-group] ensureMembership (members write) failed:', e.message);
-    if (_isDenied(e)) {
+    if (_isDenied(e) && !_identityChanging && await _isCutOffNow(fbUser) !== true) {
       toast(INVITE_MSG.lost);   // RG-03: membership lost → ask a family member for a new invitation
     }
     return; // don't attempt users write if members write failed
@@ -5489,6 +5506,7 @@ window.openGroupSheet = function() {
   document.getElementById('gs-overlay').classList.add('show');
   const sheet = document.getElementById('gs-sheet');
   sheet.classList.add('show');
+  _renderAccountRow();
   sheet.scrollTop = 0;
   document.body.classList.add('sheet-open');
   // Sticky shadow: add .scrolled to sticky-top when sheet is scrolled
@@ -5690,15 +5708,14 @@ window.confirmLeaveGroup = async function() {
   if (!ok) return;
   closeGroupSheet();
   try {
-    await remove(ref(db, `groups/${groupId}/members/${myId}`));
+    await _leaveFamily(groupId, groupName);
   } catch(e) {
     console.error('[leaveGroup] remove failed:', e.message);
     toast('שגיאה ביציאה מהקבוצה — נסה שוב');
     return;
   }
   groupId = ''; groupName = '';
-  localStorage.removeItem('fsl_groupId');
-  localStorage.removeItem('fsl_groupName');
+  ['fsl_v2', 'activeGroupId', 'fsl_groupId', 'fsl_groupName'].forEach(_ls.del);   // start-up opens another family, or the first screen
   location.reload();
 };
 
@@ -6237,6 +6254,248 @@ window.confirmManualEntry = async function() {
 // ── FIREBASE ANONYMOUS AUTH + INIT ──
 const auth = getAuth();
 
+// ══════════════════════════════════════════════════
+// ACCOUNT RECOVERY (3.2.11) — engine: js/account-recovery.js, screens: js/recovery-ui.js
+// Local marks: fsl_uid = the account of this device; fsl_out = it was signed out by a recovery
+// elsewhere; fsl_recovered = a recovery has just finished here.
+// ══════════════════════════════════════════════════
+const _t = recoveryText('he');
+const _ls = {
+  get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} },
+  del: k => { try { localStorage.removeItem(k); } catch (_) {} },
+};
+let _identityChanging = false;   // sign-in events are ignored while one identity replaces another
+let _ownRecovery      = false;   // this device is the one recovering: its old session is about to end
+let _justCreated      = false;   // the anonymous user was created in this visit, so it has no data
+let _clockOffset      = 0;
+let _accLive = {}, _accUnsubs = [], _accStatus = null, _noticeSeen = null, _notices = {}, _stripHidden = {}, _reminderKind = null;
+const _serverNow = () => Date.now() + _clockOffset;
+
+const _recoveryClient = createRecoveryClient({
+  storage: localStorage,
+  idToken: () => auth.currentUser.getIdToken(),
+  async send(body, token) {
+    const r = await fetch('/api/recovery', { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(30_000),
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+    if (r.status === 404 || r.status === 405) return { ok: false, error: 'not_available' };   // server without this operation
+    const j = await r.json();
+    return j && (j.ok === true || j.error) ? j : { ok: false, error: 'unavailable' };
+  },
+});
+const _baseRecover = _recoveryClient.recover;
+_recoveryClient.recover = (...a) => { _ownRecovery = true; return _baseRecover(...a); };
+
+const _readOnce = async path => { const s = await withClientTimeout(get(ref(db, path)), 8_000, 'account'); return s.exists() ? s.val() : null; };
+const _readOwn  = async path => { try { return await _readOnce(path); } catch (e) { if (_isDenied(e)) return null; throw e; } };
+
+/** Signed-in families that really have this user as a member. Entries left behind are skipped. */
+async function _myFamilies(uid, index) {
+  const list = Object.entries(index || {}).filter(([g]) => /^\d{6}$/.test(g));
+  const mine = await Promise.all(list.map(([g]) => Promise.all([_readOwn(`groups/${g}/members/${uid}`), _readOwn(`groups/${g}/info/name`)])));
+  return list.map(([id, e], i) => ({ id, name: String(mine[i][1] || e?.groupName || id), at: e?.joinedAt || 0, me: mine[i][0] })).filter(f => f.me);
+}
+
+const _accountUi = createRecoveryUi({ t: _t, client: _recoveryClient, app: {
+  uid: () => auth.currentUser?.uid || '', serverNow: _serverNow, toast: m => toast(m), confirm: o => appConfirm(o), track: n => trackEvent(n),
+  sole: () => Object.keys(members).length <= 1,
+  changed: () => { _accStatus = null; _renderAccountRow(); _renderAccountStrip(); },
+  async account() {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return null;
+    try { const [recovery, replace] = await Promise.all([_readOwn(`userRecovery/${uid}`), _readOwn(`recoveryReplace/${uid}`)]); return { recovery, replace }; } catch (_) { return null; }
+  },
+  async events() {
+    try { return Object.values(await _readOwn(`accountEvents/${auth.currentUser.uid}`) || {}).sort((a, b) => b.at - a.at); } catch (_) { return null; }
+  },
+  /** Would a recovery here drop an account that has a family and no code? null = could not check. */
+  async ownFamily() {
+    const uid = auth.currentUser?.uid;
+    if (!uid || _ls.get('fsl_out') === uid || (_justCreated && !groupId)) return 'none';
+    try {
+      if (!(await _myFamilies(uid, await _readOwn(`users/${uid}/groups`))).length) return 'none';
+      return await _readOwn(`userRecovery/${uid}`) ? 'protected' : 'unprotected';
+    } catch (_) { return null; }
+  },
+  async signIn(token) {
+    _identityChanging = true;
+    goOffline(db);                                 // changes still waiting in memory must not be sent under the new identity
+    let user;
+    try { user = (await signInWithCustomToken(auth, token)).user; }
+    catch (e) { goOnline(db); _identityChanging = false; throw e; }
+    _clearLocalAccount();
+    _ls.del('fsl_out'); _ls.set('fsl_uid', user.uid); _ls.set('fsl_recovered', user.uid);
+    location.reload();
+    return new Promise(() => {});
+  },
+  async startFresh(tab) {
+    _identityChanging = true;
+    _clearLocalAccount(); _ls.del('fsl_out'); _ls.del('fsl_uid');
+    goOnline(db);
+    try { if (auth.currentUser) await signOut(auth); } catch (_) {}
+    _identityChanging = false;
+    showScreen('setup-screen'); switchSetupTab(tab);
+    _justCreated = true;
+    try { await signInAnonymously(auth); } catch (_) { toast(_t('eNetwork')); }
+  },
+} });
+window.openAccountSheet  = () => { closeGroupSheet(); _accountUi.settings(); };
+window.openRecoveryEntry = () => _accountUi.entry();
+
+/** The local copy of an account. Prices waiting to be sent stay unless `queue`: they are bound to their owner. */
+function _clearLocalAccount({ queue = false } = {}) {
+  myName = ''; myId = ''; groupId = ''; groupName = ''; myProfile = null;
+  ['fsl_v2', 'fsl_profile', 'activeGroupId', 'fsl_groupId', 'fsl_groupName', 'selectedLocation', 'recentLocations', 'priceFilterCities'].forEach(_ls.del);
+  try { for (const k of Object.keys(localStorage)) if (PC_KEY_RE.test(k)) localStorage.removeItem(k); } catch (_) {}
+  if (queue) _offlineQueue.clear();
+}
+
+/** true = cut off by a recovery elsewhere, false = not, null = could not check */
+async function _isCutOffNow(user) {
+  try {
+    const v = await _readOnce(`sessionCutoff/${user.uid}`);
+    return v === null ? false : isCutOff(v, (await user.getIdTokenResult()).claims.auth_time);
+  } catch (e) { return _isDenied(e) ? false : null; }          // rules without recovery deny this path
+}
+function _goOut(uid) {
+  if (_identityChanging || _ownRecovery) return;
+  _identityChanging = true;
+  goOffline(db);
+  _clearLocalAccount({ queue: true });
+  _ls.set('fsl_out', uid);
+  if (_ls.get('fsl_out') === uid) location.reload();            // drops everything that is still on the screen or in memory
+  else _accountUi.fullScreen('out');
+}
+
+function _watchAccount(user) {
+  _accUnsubs.forEach(u => u()); _accUnsubs = []; _accLive = {};
+  const uid = user.uid, on = (path, fn) => _accUnsubs.push(onValue(ref(db, path), s => fn(s.val()), () => {}));
+  on('.info/serverTimeOffset', v => { _clockOffset = Number(v) || 0; });
+  on(`sessionCutoff/${uid}`, async v => {
+    if (v === null) return;
+    try { if (isCutOff(v, (await user.getIdTokenResult()).claims.auth_time)) _goOut(uid); } catch (_) {}
+  });
+  on(`userRecovery/${uid}`,    v => { _accLive.recovery = v; if (v) _reminderKind = null; _renderAccountRow(); _renderAccountStrip(); });
+  on(`recoveryReplace/${uid}`, v => { _accLive.replace  = v; _renderAccountRow(); _renderAccountStrip(); });
+}
+
+/** Families and profile back from the server. false = this user has no family. Rejects without a connection. */
+async function _restoreAccount(user, { recovered = false } = {}) {
+  const uid = user.uid, data = await _readOwn(`users/${uid}`) || {};
+  const families = await _myFamilies(uid, data.groups);
+  const open = families.find(f => f.id === String(data.groupId)) || families.sort((a, b) => b.at - a.at)[0];
+  const me = open?.me || {};
+  myId = uid; myName = me.displayName || me.name || data.displayName || '';
+  if (open) {
+    groupId = open.id; groupName = open.name;
+    if (myName) { myProfile = { displayName: myName, avatarType: me.avatarType || 'emoji', avatarValue: me.avatarValue || '👤', avatarEmoji: me.avatarEmoji || null }; _ls.set('fsl_profile', JSON.stringify(myProfile)); }
+    saveLocal(); connectToGroup(); upsertUserProfile(uid).catch(() => {});
+  } else showScreen('setup-screen');
+  if (recovered) {
+    const cut = await _readOwn(`sessionCutoff/${uid}`).catch(() => null), has = new Set(families.map(f => f.id));
+    const undo = Object.entries(data.left || {}).filter(([g, l]) => /^\d{6}$/.test(g) && !has.has(g) && l?.at < cut * 1000 + 1000 && l.at > _serverNow() - 30 * DAY)
+      .map(([id, l]) => ({ id, name: String(l.groupName || id), me: l.me || {} }));
+    const all = open ? Object.values(_cleanRecords(await _readOwn(`groups/${open.id}/members`).catch(() => null))).map(m => m.displayName || m.name).filter(Boolean) : [];
+    _recoveryClient.forget(); _ls.del('fsl_recovered');
+    _accountUi.success({ families, members: all, undo, rejoin: _undoLeaving, toList: () => {} });
+  }
+  return !!open;
+}
+async function _undoLeaving({ id, name, me }) {
+  const uid = auth.currentUser.uid, nm = me.displayName || me.name || myName || _t('someone');
+  try {
+    await update(ref(db), { [`groups/${id}/members/${uid}`]: { ...me, name: nm, displayName: nm, id: uid, userId: uid, role: 'member', joined: Date.now() }, [`users/${uid}/left/${id}`]: null });
+  } catch (e) { console.warn('[account] return to family refused:', _isDenied(e) ? 'PERMISSION_DENIED' : 'error'); return false; }
+  await set(ref(db, `users/${uid}/groups/${id}`), { groupId: id, groupName: name, role: 'member', joinedAt: Date.now() }).catch(() => {});
+  _accountUi.hide(); await _restoreAccount(auth.currentUser); toast(_t('undoDone'));
+  return true;
+}
+async function _finishRecovery(user) {
+  try { await _restoreAccount(user, { recovered: true }); }
+  catch (_) { _accountUi.loadFail(() => { _accountUi.hide(); _finishRecovery(user); }); }
+}
+
+/** Leaving is recorded, so that a departure made by a device that is later cut off can be undone. */
+async function _leaveFamily(g, name) {
+  const { invite: _drop, ...me } = JSON.parse(JSON.stringify(members[myId] || {}));
+  try {
+    await update(ref(db), { [`groups/${g}/members/${myId}`]: null, [`groups/${g}/left/${myId}`]: serverTimestamp(),
+      [`users/${myId}/groups/${g}`]: null, [`users/${myId}/left/${g}`]: { groupName: name, at: serverTimestamp(), me } });
+  } catch (e) {
+    if (!_isDenied(e)) throw e;
+    await remove(ref(db, `groups/${g}/members/${myId}`));      // rules without the record of departures
+  }
+}
+
+// ── Status row, notices and reminders ──
+async function _recoveryStatus() { return _accStatus || (_accStatus = await _recoveryClient.status().then(r => { if (!r.ok) setTimeout(() => { _accStatus = null; }, 0); return r; })); }
+async function _renderAccountRow() {
+  const row = document.getElementById('acc-status');
+  if (!row) return;
+  const { recovery, replace } = _accLive, st = replaceState(replace?.at, _serverNow());
+  if (recovery) { row.textContent = st === 'waiting' || st === 'ready' ? _t('stPending') : _t('stOn', { date: new Date(recovery.createdAt).toLocaleDateString('he-IL') }); return; }
+  row.textContent = '';
+  if (!document.getElementById('gs-sheet')?.classList.contains('show')) return;
+  const s = await _recoveryStatus();
+  if (!_accLive.recovery) row.textContent = _t(s.enroll ? 'stNone' : 'stOff');
+}
+const NOTICE_TEXT = { recovered: 'nRecovered', replace_requested: 'nRequested', replace_cancelled: 'nCancelled', replaced: 'nReplaced' };
+function _watchNotices() {
+  const uid = auth.currentUser?.uid, g = groupId;
+  _notices = {};
+  if (!uid) return () => {};
+  if (!_noticeSeen) _readOwn(`users/${uid}/noticeSeen`).then(v => { _noticeSeen = v || {}; _renderAccountStrip(); }).catch(() => {});
+  return onValue(ref(db, `securityNotices/${g}`), s => {
+    _notices = s.val() || {};
+    for (const [id, n] of Object.entries(_notices)) if (n.at < _serverNow() - 366 * DAY) remove(ref(db, `securityNotices/${g}/${id}`)).catch(() => {});
+    _renderAccountStrip();
+  }, () => { _notices = {}; });
+}
+function _renderAccountStrip() {
+  const uid = auth.currentUser?.uid, st = replaceState(_accLive.replace?.at, _serverNow());
+  if (!uid) return;
+  if ((st === 'waiting' || st === 'ready') && !_stripHidden.pending)
+    return _accountUi.strip('pending', _t(st === 'ready' ? 'readyTitle' : 'waitTitle'), [['open', () => _accountUi.settings()], ['close', () => { _stripHidden.pending = true; _renderAccountStrip(); }]]);
+  const next = _noticeSeen && Object.entries(_notices).filter(([id, n]) => n.uid !== uid && !_noticeSeen[id] && NOTICE_TEXT[n.type] && n.at > _serverNow() - 30 * DAY).sort((a, b) => b[1].at - a[1].at)[0];
+  if (next) {
+    const [id, n] = next, m = members[n.uid];
+    return _accountUi.strip('notice', _t(NOTICE_TEXT[n.type], { name: m?.displayName || m?.name || _t('someone') }), [['hide', () => {
+      _noticeSeen[id] = true; _renderAccountStrip(); set(ref(db, `users/${uid}/noticeSeen/${id}`), true).catch(() => {}); }]]);
+  }
+  if (_reminderKind) {
+    const done = ok => () => { if (ok) _saveReminder({ okAt: _serverNow() }); _reminderKind = null; _renderAccountStrip(); };
+    const later = () => { trackEvent('recovery_reminder_dismissed', { kind: 'later' }); done(false)(); };
+    return _reminderKind === 'yearly' ? _accountUi.strip('yearly', _t('remYearly'), [['yes', done(true)], ['lost', () => { done(false)(); _accountUi.lost(); }]])
+      : _accountUi.strip(_reminderKind, _t(_reminderKind === 'sole' ? 'remSole' : 'remNormal'), [['create', () => { done(false)(); _accountUi.settings(); }], ['later', later]]);
+  }
+  _accountUi.strip(null);
+}
+const _reminderKey   = () => `fsl_reminder_${auth.currentUser.uid}`;
+const _loadReminder  = () => { try { return JSON.parse(_ls.get(_reminderKey()) || '{}') || {}; } catch (_) { return {}; } };
+const _saveReminder  = more => _ls.set(_reminderKey(), JSON.stringify({ ..._loadReminder(), ...more }));
+/** Someone is in the middle of something: this opening is skipped. */
+function _isBusy() {
+  const a = document.activeElement;
+  return document.hidden || !document.getElementById('main-screen')?.classList.contains('active') || curTab === 'price' || !!listSearchQuery
+    || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) || !!document.querySelector('.overlay.show,.confirm-modal-overlay.show,.gs-sheet.show,[id$="-overlay"].show,#fd-drawer.show');
+}
+let _touchedAt = 0;
+document.addEventListener('pointerdown', () => { _touchedAt = Date.now(); }, true);
+async function _maybeRemind() {
+  if (!navigator.onLine || !auth.currentUser || _reminderKind || _isBusy() || Date.now() - _touchedAt < 5_000 || _accLive.recovery === undefined) return;
+  const args = () => ({ state: _loadReminder(), now: _serverNow(), enrolledAt: _accLive.recovery?.createdAt ?? null, sole: Object.keys(members).length <= 1,
+    pending: ['waiting', 'ready'].includes(replaceState(_accLive.replace?.at, _serverNow())), hasContent: Object.keys(items).length > 0 || Object.keys(favorites).length > 0 || Object.keys(members).length > 1 });
+  if (!dueReminder(args())) return;
+  if (!(await _recoveryStatus()).enroll || _isBusy()) return;
+  const kind = dueReminder(args());
+  if (!kind) return;
+  _reminderKind = kind;
+  _saveReminder({ last: _serverNow(), shown: (_loadReminder().shown || 0) + 1 });
+  trackEvent('recovery_reminder_shown', { kind });
+  _renderAccountStrip();
+}
+
+
 
 // ── CONTINUE OPTION — shown on setup screen when user already has a group ──
 window.showContinueIfReturning = function() {
@@ -6279,15 +6538,25 @@ window.showContinueIfReturning = function() {
 };
 
 onAuthStateChanged(auth, async (user) => {
+  if (_identityChanging) return;
   if (user) {
     const firebaseUid = user.uid;
+    if (_ls.get('fsl_out') === firebaseUid) {                       // signed out by a recovery elsewhere, unless this is a new sign-in
+      if (await _isCutOffNow(user) !== false) { _accountUi.fullScreen('out'); return; }
+      _ls.del('fsl_out');
+    }
+    _watchAccount(user);
 
     // Warm the waitForAuthReady() cache so all subsequent calls resolve instantly
     _authUser = user;
     setTimeout(_flushOfflineQueue, 4000);   // prices left from an earlier visit, not only after a reconnect
 
+    if (_ls.get('fsl_recovered') === firebaseUid) { _finishRecovery(user); return; }
+
     // Load saved session
-    const saved = localStorage.getItem('fsl_v2');
+    let saved = localStorage.getItem('fsl_v2');
+    // R1: a local copy that belongs to another account is never used for this one.
+    try { const owner = JSON.parse(saved || '{}').myId; if (owner && owner !== firebaseUid && !/^u_\d+$/.test(owner)) { _clearLocalAccount(); saved = null; } } catch (_) {}
     if (saved) {
       try {
         const u = JSON.parse(saved);
@@ -6330,7 +6599,13 @@ onAuthStateChanged(auth, async (user) => {
         showScreen('setup-screen');
       }
     } else {
-      console.log('[auth] ✓ signed in | uid:', firebaseUid, '| no saved session → setup screen');
+      console.log('[auth] ✓ signed in | uid:', firebaseUid, '| no saved session');
+      // R1: only the local settings were lost. The account is still here, so its family opens by itself.
+      if (!_justCreated) {
+        const back = await _restoreAccount(user).catch(() => null);
+        if (back) return;
+        if (_identityChanging) return;
+      }
       showScreen('setup-screen');
       showContinueIfReturning();
 
@@ -6351,8 +6626,15 @@ onAuthStateChanged(auth, async (user) => {
       }
     }
   } else {
+    if (_authUser) { location.reload(); return; }                   // the session ended while the app was open
+    // R1: this device had an account and lost it. Never replace it silently with an empty one.
+    let had = _ls.get('fsl_uid');
+    try { const u = JSON.parse(_ls.get('fsl_v2') || '{}'); had = had || (u.groupId && u.myId); } catch (_) {}
+    if (_ls.get('fsl_out')) { _accountUi.fullScreen('out'); return; }
+    if (had) { _ls.set('fsl_uid', had); _clearLocalAccount(); _accountUi.fullScreen('gone'); return; }
     // Not signed in — sign in anonymously (onAuthStateChanged fires again with user)
     console.log('[auth] not signed in — requesting anonymous sign-in...');
+    _justCreated = true;
     try {
       await signInAnonymously(auth);
     } catch(e) {

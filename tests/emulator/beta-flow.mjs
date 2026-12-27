@@ -17,7 +17,7 @@ const claims = uid => { const n = Math.floor(Date.now() / 1000); return { sub: u
 const jwt = uid => `${b64({ alg: 'none', typ: 'JWT' })}.${b64(claims(uid))}.`;
 const adm = async (m, p, b) => { const r = await realFetch(`http://${HOST}/${p}.json?ns=${NS}`, { method: m, headers: owner, body: b === undefined ? undefined : JSON.stringify(b) }); return r.json(); };
 for (let i = 0; ; i++) { try { await realFetch(`http://${HOST}/.json?ns=${NS}`); break; } catch { if (i > 80) { console.error('NOT VERIFIED: emulator unavailable'); process.exit(2); } await new Promise(r => setTimeout(r, 250)); } }
-const put = await realFetch(`http://${HOST}/.settings/rules.json?ns=${NS}`, { method: 'PUT', headers: owner, body: readFileSync(new URL('firebase-rules.json', ROOT), 'utf8') });
+const put = await realFetch(`http://${HOST}/.settings/rules.json?ns=${NS}`, { method: 'PUT', headers: owner, body: readFileSync(process.env.BETA_RULES || new URL('firebase-rules.json', ROOT), 'utf8') });   // BETA_RULES: the current page on older rules
 if (!put.ok) { console.error('ABORT: rules rejected'); process.exit(4); }
 
 // ── Synthetic prices ──
@@ -52,7 +52,7 @@ __setIdTokenVerifierForTests(async t => { const m = /^browser-token-(\w+)$/.exec
 const handlers = {}, quiet = () => {}; console.log = console.warn = console.error = quiet;
 
 // ── Web server ──
-let VERSION = 'work'; const old = {};
+let VERSION = process.env.BETA_VERSION || 'work'; const old = {};   // BETA_VERSION = a Git commit: the old page on the current server and rules
 const file = p => { if (VERSION === 'work') { const f = new URL(p, ROOT); return existsSync(f) ? readFileSync(f) : null; }
   return old[p] ??= (() => { try { return execFileSync('git', ['show', `${VERSION}:${p}`], { cwd: ROOT, maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } })(); };
 const CDN = 'https://www.gstatic.com/firebasejs/10.12.0/';
@@ -61,6 +61,7 @@ const FB = {
     export const getDatabase = a => { const d = g(a); c(d, '${HOST.split(':')[0]}', ${HOST.split(':')[1]}, { mockUserToken: { sub: localStorage.__uid, user_id: localStorage.__uid } }); return d; };`,
   'fb/firebase-auth.js': `const u = () => ({ uid: localStorage.__uid, isAnonymous: true, getIdToken: async () => 'browser-token-' + localStorage.__uid }); let me = null; const L = [];
     export const getAuth = () => ({ get currentUser() { return me; } }); export const signInAnonymously = async () => { me = u(); L.forEach(f => f(me)); return { user: me }; };
+    export const signInWithCustomToken = async () => { throw new Error('not in this test'); }; export const signOut = async () => { me = null; L.forEach(f => f(me)); };
     export const onAuthStateChanged = (a, f) => { L.push(f); setTimeout(() => { if (localStorage.__signed) me = u(); localStorage.__signed = 1; f(me); }, 0); return () => {}; };` };
 const mime = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', png: 'image/png', json: 'application/json' };
 const srv = http.createServer(async (q, r) => {
@@ -249,16 +250,16 @@ await step('picture', async () => {
   ck('damaged picture: message, nothing changed', await p.waitForFunction(() => /לא הצלחנו להקטין/.test(document.body.innerText)).then(() => true, () => false) && (await rec()).avatarValue.length === len); await p.evaluate(() => closeOL2('profile-edit-overlay'));
 });
 
-print('\nOFFLINE, RESTART AND UPGRADE FROM 3.2.9');
+print('\nOFFLINE, RESTART AND UPGRADE FROM 3.2.10');
 await step('offline', async () => {
   await A.p.evaluate(() => navigator.serviceWorker.ready); await A.p.reload(); await main(A.p); ck('list survives a refresh', await until(() => card(A.p, 'חלב').isVisible()));
   await A.p.waitForTimeout(600); await A.c.setOffline(true); await A.p.reload().catch(() => {}); ck('app opens without a network', await until(async () => await A.p.locator('#main-screen.active,#loading-screen.active').count() === 1)); await shot(A.p, '10-offline'); await A.c.setOffline(false); await A.p.reload(); await main(A.p); ck('list returns when the network returns', await until(() => card(A.p, 'חלב').isVisible()));
 });
 await step('upgrade', async () => {
-  VERSION = '12cf9ad'; const C = await user('synAliceUid0000000000000001'); await C.p.goto(BASE); await C.p.evaluate(s => localStorage.setItem('fsl_v2', s), JSON.stringify({ myName: 'אמא', myId: A.uid, groupId: G, groupName: 'משפחת בדיקה' })); await C.p.reload(); await main(C.p); await card(C.p, 'חלב').waitFor(); if (SHOTS) { await adm('PATCH', `groups/${G}/items`, { synold: { name: 'ביצים', qty: 1, bought: true, addedAt: now, ts: now } }); await C.p.waitForSelector('.item-card.bought'); await C.p.waitForTimeout(500); await C.p.locator('.item-card.bought').first().scrollIntoViewIfNeeded(); await splash(C.p); await shot(C.p, '00-before-3.2.9-purchased'); } await C.p.evaluate(() => navigator.serviceWorker.ready); await C.p.waitForTimeout(800);
-  const st = () => C.p.evaluate(async () => ({ v: document.getElementById('gs-version')?.textContent || '', c: await caches.keys(), u: localStorage.__uid, s: localStorage.fsl_v2 })); const a = await st(); ck('3.2.9 is installed first', a.c.includes('fsl-v53'), a.c); const snap = JSON.stringify(await adm('GET', `groups/${G}`));
-  VERSION = 'work'; await C.p.evaluate(async () => { await (await navigator.serviceWorker.getRegistration()).update(); }); await until(async () => { const k = await C.p.evaluate(() => caches.keys()).catch(() => []); return k.length === 1 && k[0] === 'fsl-v55'; }); await C.p.waitForTimeout(500); await C.p.goto(BASE); await main(C.p); await card(C.p, 'חלב').waitFor(); if (SHOTS) { await C.p.waitForTimeout(500); await C.p.locator('.item-card.bought').first().scrollIntoViewIfNeeded(); await splash(C.p); await shot(C.p, '00-after-3.2.10-purchased'); await C.p.evaluate(() => applyTheme('dark')); await C.p.waitForTimeout(300); await shot(C.p, '00-after-dark'); await C.p.evaluate(() => applyTheme('light')); } await C.p.evaluate(() => openGroupSheet()); await C.p.waitForTimeout(300); const b = await st();
-  ck('3.2.10 replaces it without clearing data', b.c.join() === 'fsl-v55' && /3\.2\.10/.test(b.v), JSON.stringify(b)); ck('same user, same family', a.u === b.u && JSON.parse(b.s).groupId === G); const g1 = JSON.parse(snap), g2 = await adm('GET', `groups/${G}`); ck('list and members unchanged by the upgrade', JSON.stringify(g1.items) === JSON.stringify(g2.items) && Object.keys(g1.members).join() === Object.keys(g2.members).join());
+  VERSION = 'ccf75fc'; const C = await user('synAliceUid0000000000000001'); await C.p.goto(BASE); await C.p.evaluate(s => localStorage.setItem('fsl_v2', s), JSON.stringify({ myName: 'אמא', myId: A.uid, groupId: G, groupName: 'משפחת בדיקה' })); await C.p.reload(); await main(C.p); await card(C.p, 'חלב').waitFor(); if (SHOTS) { await adm('PATCH', `groups/${G}/items`, { synold: { name: 'ביצים', qty: 1, bought: true, addedAt: now, ts: now } }); await C.p.waitForSelector('.item-card.bought'); await C.p.waitForTimeout(500); await C.p.locator('.item-card.bought').first().scrollIntoViewIfNeeded(); await splash(C.p); await shot(C.p, '00-before-3.2.9-purchased'); } await C.p.evaluate(() => navigator.serviceWorker.ready); await C.p.waitForTimeout(800);
+  const st = () => C.p.evaluate(async () => ({ v: document.getElementById('gs-version')?.textContent || '', c: await caches.keys(), u: localStorage.__uid, s: localStorage.fsl_v2 })); const a = await st(); ck('3.2.10 is installed first', a.c.includes('fsl-v55'), a.c); const snap = JSON.stringify(await adm('GET', `groups/${G}`));
+  VERSION = 'work'; await C.p.evaluate(async () => { await (await navigator.serviceWorker.getRegistration()).update(); }); await until(async () => { const k = await C.p.evaluate(() => caches.keys()).catch(() => []); return k.length === 1 && k[0] === 'fsl-v56'; }); await C.p.waitForTimeout(500); await C.p.goto(BASE); await main(C.p); await card(C.p, 'חלב').waitFor(); if (SHOTS) { await C.p.waitForTimeout(500); await C.p.locator('.item-card.bought').first().scrollIntoViewIfNeeded(); await splash(C.p); await shot(C.p, '00-after-3.2.10-purchased'); await C.p.evaluate(() => applyTheme('dark')); await C.p.waitForTimeout(300); await shot(C.p, '00-after-dark'); await C.p.evaluate(() => applyTheme('light')); } await C.p.evaluate(() => openGroupSheet()); await C.p.waitForTimeout(300); const b = await st();
+  ck('3.2.11 replaces it without clearing data', b.c.join() === 'fsl-v56' && /3\.2\.11/.test(b.v), JSON.stringify(b)); ck('same user, same family', a.u === b.u && JSON.parse(b.s).groupId === G); const g1 = JSON.parse(snap), g2 = await adm('GET', `groups/${G}`); ck('list and members unchanged by the upgrade', JSON.stringify(g1.items) === JSON.stringify(g2.items) && Object.keys(g1.members).join() === Object.keys(g2.members).join());
 });
 ck('no script errors', !errs.length, errs.join(' ; ')); ck('no Production or cloud database contacted', ![...hosts, ...outside].some(h => /firebasedatabase|firebaseio|vercel/.test(h)), [...hosts, ...outside].join());
 await br.close(); srv.close(); print(`\nbeta flow: ${good} passed, ${bad} failed`); process.exit(bad ? 1 : 0);

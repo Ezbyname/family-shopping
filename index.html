@@ -45,6 +45,7 @@
   <div class="setup-tabs">
     <button class="setup-tab active" id="stab-create" onclick="switchSetupTab('create')">✨ צור קבוצה</button>
     <button class="setup-tab" id="stab-join" onclick="switchSetupTab('join')">🔗 הצטרף</button>
+    <button class="setup-tab" id="stab-have" onclick="switchSetupTab('have')">🔑 יש לי משפחה</button>
   </div>
   <div class="setup-pane active" id="spane-create">
     <div class="setup-card">
@@ -66,6 +67,13 @@
           autocomplete="off" autocapitalize="off" spellcheck="false"
           style="font-size:14px;text-align:center"></div>
       <button class="btn-s" onclick="joinGroup()">🔗 הצטרף</button>
+    </div>
+  </div>
+  <div class="setup-pane" id="spane-have">
+    <div class="setup-card">
+      <div class="sc-title">🔑 כבר יש לי משפחה</div>
+      <p class="rc-p">יש לך קוד שחזור? הוא יחזיר אותך לחשבון ולמשפחות שלך. אין קוד? בקש מבן משפחה קישור הזמנה.</p>
+      <button class="btn-p" id="have-code-btn" onclick="openRecoveryEntry()">הזן קוד</button>
     </div>
   </div>
 </div>
@@ -124,6 +132,7 @@
       <button class="tab" id="tab-price" onclick="setTab('price')">💰 מחיר</button>
     </div>
   </div>
+  <div id="account-strip" class="rc-strip" role="status" hidden></div>
   <div class="add-bar" id="add-bar">
     <input class="add-input" id="new-item-input" placeholder="הוסף לרשימה..."
       maxlength="50" onkeydown="if(event.key==='Enter')addItem()"
@@ -328,6 +337,15 @@
     <button class="gs-action gs-danger" onclick="confirmLeaveGroup()">
       <span class="gs-action-ic">🚪</span>
       <span class="gs-action-lbl">עזוב קבוצה</span>
+    </button>
+  </div>
+  <div class="gs-sep"></div>
+  <div class="gs-sec-label">חשבון ואבטחה</div>
+  <div class="gs-actions-wrap">
+    <button class="gs-action" id="acc-open-btn" onclick="openAccountSheet()">
+      <span class="gs-action-ic">🔑</span>
+      <span class="gs-action-lbl">קוד שחזור</span>
+      <span class="rc-row-status" id="acc-status"></span>
     </button>
   </div>
   <div class="gs-sep"></div>

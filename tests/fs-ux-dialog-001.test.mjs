@@ -96,6 +96,9 @@ function sandbox(extra = '') {
     const closeGroupSheet = () => { spy.closedGroupSheet++; };
     const ref    = (_db, path) => path;
     const remove = async path => { spy.removed.push(path); };
+    const update = async (_r, u) => { spy.removed.push(u); }, serverTimestamp = () => 'NOW', members = { u1: { id: 'u1', name: 'דנה', invite: 'old' } };
+    const _isDenied = () => false, _ls = { del: k => spy.lsRemoved.push(k) };
+    ${extractFn('_leaveFamily')}
     const toast  = m => spy.toasts.push(m);
     const localStorage = { removeItem: k => spy.lsRemoved.push(k) };
     const location = { reload: () => { spy.reloaded++; } };
@@ -255,8 +258,9 @@ await test('L3. confirm → same behavior as before: close sheet, remove member 
   const s = sandbox(); const p = s.leave(); await tick();
   const okBtn = $(s, 'app-confirm-ok'); okBtn.click(); okBtn.click(); await p;
   eq(s.spy.closedGroupSheet, 1, 'group sheet closed');
-  eq(JSON.stringify(s.spy.removed), JSON.stringify(['groups/g1/members/u1']), 'member removed once');
-  eq(JSON.stringify(s.spy.lsRemoved), JSON.stringify(['fsl_groupId', 'fsl_groupName']));
+  eq(s.spy.removed.length, 1, 'one change');   // 3.2.11: leaving and its record are one update
+  eq(JSON.stringify(s.spy.removed[0]), JSON.stringify({ 'groups/g1/members/u1': null, 'groups/g1/left/u1': 'NOW', 'users/u1/groups/g1': null, 'users/u1/left/g1': { groupName: 'משפחת כהן', at: 'NOW', me: { id: 'u1', name: 'דנה' } } }), 'member removed once, departure recorded');
+  eq(JSON.stringify(s.spy.lsRemoved), JSON.stringify(['fsl_v2', 'activeGroupId', 'fsl_groupId', 'fsl_groupName']));
   eq(s.spy.reloaded, 1, 'reload');
 });
 

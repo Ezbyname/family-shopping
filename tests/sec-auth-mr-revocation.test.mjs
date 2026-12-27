@@ -150,7 +150,7 @@ function mkApp({ auth = session(TOKEN.alice, UID.alice), groupId = GROUP_A, ls =
     detachGroupListeners: () => { for (const u of ctx._groupListeners.splice(0)) u(); },
     _groupListeners: [], members: {}, prices: {}, favorites: {}, myGroups: {}, curTab: 'all',
     renderList() {}, renderPrices() {}, updateCounts() {}, renderAvatars() {}, renderProfile() {}, updateHeaderAvatar() {},
-    renderFavoritesPanel() {}, renderGroupDropdown() {}, startGroupNotifications() {},
+    renderFavoritesPanel() {}, renderGroupDropdown() {}, startGroupNotifications() {}, _watchNotices: () => () => {},
     ...pdCur, pdCKFn: pdCur.pdCacheKey, ...apiAuth, ...override,
   };
   const code = [...FNS.map(n => fnSrc(CUR_APP, n)), winSrc(CUR_APP, 'openBasketCompare')].join('\n');

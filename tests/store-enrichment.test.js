@@ -151,6 +151,7 @@ function buildMockFetch({ storesFails = false, coordsFails = false,
     }
 
     // userPriceOverrides
+    if (/\/sessionCutoff\//.test(url)) return { ok: true, json: async () => null };   // no recovery
     if (url.includes('/userPriceOverrides/')) {
       return { ok: true, json: async () => overrideData };
     }
@@ -399,6 +400,7 @@ console.log('\n── H. Override regression (real handler) ──');
         },
       }) };
     }
+    if (/\/sessionCutoff\//.test(url)) return { ok: true, json: async () => null };   // no recovery
     if (url.includes('/userPriceOverrides/'))
       return { ok: true, json: async () => overrideData };
     if (url.includes('/priceReports/')) return { ok: true, json: async () => null };
@@ -625,6 +627,7 @@ console.log('\n── M. Manual unresolved numeric city is suppressed ──');
     if (url.includes('/proxyCache/'))
       return { ok: true, json: async () => null };
 
+    if (/\/sessionCutoff\//.test(url)) return { ok: true, json: async () => null };   // no recovery
     if (isMembershipUrl(url)) return { ok: true, json: async () => ({ name: 'Test member' }) };
     if (url.includes('/manualPrices/')) {
       return {

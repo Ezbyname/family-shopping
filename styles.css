@@ -68,7 +68,7 @@ body{font-family:'Rubik',sans-serif;background:var(--bg);color:var(--text);
   padding:3px;margin-bottom:14px;gap:2px;flex-shrink:0}
 .setup-tab{flex:1;padding:10px 6px;border:none;border-radius:11px;
   background:transparent;color:var(--muted);font-family:'Rubik',sans-serif;
-  font-size:14px;font-weight:700;cursor:pointer;transition:all .2s;white-space:nowrap}
+  font-size:14px;font-weight:700;cursor:pointer;transition:all .2s;min-width:0;line-height:1.25;overflow-wrap:anywhere}
 .setup-tab.active{background:var(--surface);color:var(--text);
   box-shadow:0 1px 4px rgba(0,0,0,.3)}
 .setup-pane{display:none;width:100%}
@@ -2005,3 +2005,33 @@ body.sheet-open{overflow:hidden!important;touch-action:none!important}
 .bp-pg-btn{min-width:84px;min-height:42px;border-radius:12px;border:1px solid var(--border);background:var(--card2);color:var(--text);font-size:14px;font-weight:700;cursor:pointer}
 .bp-pg-btn:disabled{opacity:.4;cursor:default}
 .bp-pg-info{font-size:13px;color:var(--muted);font-weight:600}
+
+/* ══ ACCOUNT RECOVERY (3.2.11) ══ */
+.rc-overlay{z-index:1000}
+.rc-modal{max-height:92vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.rc-title{font-size:18px;font-weight:800;margin:4px 0 12px;text-align:center;outline:none;line-height:1.35}
+.rc-p{font-size:14px;line-height:1.6;margin:0 0 10px;color:var(--text)}
+.rc-note{font-size:13px;line-height:1.5;margin:0 0 10px;font-weight:600;color:var(--text)}
+.rc-hint{font-size:12px;color:var(--muted);margin-top:4px}
+.rc-err{font-size:14px;line-height:1.5;color:var(--red);font-weight:600;margin:0 0 6px;min-height:1px}
+.rc-list{margin:0 0 12px;padding-inline-start:20px;font-size:14px;line-height:1.7}
+.rc-actions{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.rc-btn{flex:none;width:100%;min-height:46px}
+.rc-btn:disabled{opacity:.45;cursor:default}
+.rc-btn:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.rc-code{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 18px;background:var(--card);
+  border:1.5px dashed var(--accent);border-radius:14px;padding:16px 10px;margin:0 0 10px;
+  font-family:ui-monospace,Consolas,'Roboto Mono',monospace;font-size:19px;font-weight:700;letter-spacing:1.5px;user-select:all;-webkit-user-select:all}
+#rc-code-in,#rc-last4{width:100%;background:var(--card);border:1.5px solid var(--border);border-radius:11px;padding:10px 12px;color:var(--text);
+  font-family:ui-monospace,Consolas,'Roboto Mono',monospace;font-size:17px;letter-spacing:1px;text-align:center;outline:none;resize:none;box-sizing:border-box}
+#rc-code-in:focus,#rc-last4:focus{border-color:var(--accent)}
+.rc-ack{display:flex;gap:10px;align-items:flex-start;font-size:14px;line-height:1.5;margin:10px 0;cursor:pointer}
+.rc-ack input{width:22px;height:22px;flex-shrink:0;accent-color:var(--accent)}
+.rc-undo{border-top:1px solid var(--border);padding-top:12px;margin-top:4px}
+.rc-row-status{margin-inline-start:auto;font-size:12px;color:var(--muted);text-align:left}
+.rc-strip{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 13px;background:var(--accent-dim);border-bottom:1px solid var(--border);flex-shrink:0}
+.rc-strip[hidden]{display:none}
+.rc-strip-text{flex:1 1 190px;font-size:13px;font-weight:600;line-height:1.45;color:var(--text)}
+.rc-strip-actions{display:flex;gap:6px}
+.rc-strip .rc-btn{width:auto;min-height:40px;padding:8px 12px;font-size:13px}
+#account-screen{justify-content:center;align-items:center;padding:24px 18px 40px;overflow-y:auto;background:var(--bg)}

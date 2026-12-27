@@ -101,6 +101,7 @@ function buildFetch({
     if (url.includes('/proxyCache/'))
       return { ok: true, json: async () => proxy };
 
+    if (/\/sessionCutoff\//.test(url)) return { ok: true, json: async () => null };   // no recovery
     if (isMembershipUrl(url)) return { ok: true, json: async () => ({ name: 'Test member' }) };
     if (url.includes('/manualPrices/'))
       return { ok: true, json: async () => manual };
