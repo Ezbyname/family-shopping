@@ -15,6 +15,7 @@ import { comparePrices, isOldPrice, summarizePrices, oldPriceLabel } from './js/
 import { INVITE_ROOT, INVITE_MSG, newInviteToken, inviteLink, parseInviteInput, inviteFromLocation, buildInviteRecord,
          inviteStatus, buildJoinUpdate, buildCreateUpdate, newGroupId } from './js/group-invites.js';
 import { selectFirebaseConfig } from './js/firebase-env.js';
+import { createOfflineQueue } from './js/offline-queue.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getDatabase, ref, set, get, push, onValue, update, remove, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
@@ -2490,15 +2491,17 @@ window.handlePhotoUpload = async function(input) {
   if (!file) return;
   if (file.size > 5*1024*1024) { toast('⚠️ תמונה גדולה מדי (מקס 5MB)'); return; }
   // Compress to canvas
-  const url = await compressImage(file, 200);
-  _profileAvatar = { type: 'photo', value: url, isLocalBlob: true, file };
+  let url;
+  try { url = await compressImage(file, 200); } catch (_) { toast(AVATAR_TOO_LARGE); return; }
+  _profileAvatar = { type: 'photo', value: url };
   updateProfilePreview();
 };
 
 async function compressImage(file, maxPx) {
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const img = new Image();
     const reader = new FileReader();
+    reader.onerror = img.onerror = () => reject(new Error('image_unreadable'));
     reader.onload = e => {
       img.onload = () => {
         const canvas = document.createElement('canvas');
@@ -2528,18 +2531,10 @@ window.saveProfile = async function() {
   const name = document.getElementById('profile-name-input').value.trim();
   if (!name) { toast('⚠️ הכנס שם'); return; }
 
-  let avatarValue = _profileAvatar.value;
-
-  // Upload photo to Firebase Storage if needed
-  if (_profileAvatar.type === 'photo' && _profileAvatar.isLocalBlob) {
-    toast('⬆️ מעלה תמונה...');
-    try {
-      avatarValue = await uploadAvatarPhoto(_profileAvatar.file);
-    } catch (e) {
-      console.warn('Photo upload failed, using local:', e);
-      avatarValue = _profileAvatar.value; // keep base64 as fallback
-    }
-  }
+  // R1 / BLK-1: the picture is the small compressed image itself, kept in the member record, so it
+  // is protected by the same database rules as the rest of the family data. No file service is used.
+  const avatarValue = _profileAvatar.value;
+  if (_avatarTooLarge(_profileAvatar.type, avatarValue)) { toast(AVATAR_TOO_LARGE); return; }
 
   const profile = {
     displayName:    name,
@@ -2573,69 +2568,9 @@ window.saveProfile = async function() {
   toast(`👋 שלום ${name}!`);
 };
 
-async function uploadAvatarPhoto(file) {
-  const { getStorage, ref: storRef, uploadBytes, getDownloadURL } =
-    await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js');
-  const storage = getStorage();
-  // Unique path per user — overwrites previous photo automatically
-  const path = `avatars/${groupId}/${myId}/profile.jpg`;
-  const sRef = storRef(storage, path);
-  // Compress before upload
-  const compressed = await compressImageToBlob(file, 300);
-  await uploadBytes(sRef, compressed, { contentType: 'image/jpeg' });
-  const url = await getDownloadURL(sRef);
-  console.log('[avatar] uploaded, URL:', url.substring(0, 60) + '...');
-  return url;
-}
-
-// Upload from an already-compressed base64 dataUrl — avoids re-reading file from disk
-async function uploadAvatarPhotoFromDataUrl(dataUrl) {
-  const { getStorage, ref: storRef, uploadBytes, getDownloadURL } =
-    await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js');
-  const storage = getStorage();
-  const path = `avatars/${groupId}/${myId}/profile.jpg`;
-  const sRef = storRef(storage, path);
-  const blob = _dataUrlToBlob(dataUrl);
-  await uploadBytes(sRef, blob, { contentType: 'image/jpeg' });
-  return await getDownloadURL(sRef);
-}
-
-// Convert a base64 data-URL to a Blob (no re-read from disk, no hanging canvas)
-function _dataUrlToBlob(dataUrl) {
-  const [header, b64] = dataUrl.split(',');
-  const mime = (header.match(/:(.*?);/) || [])[1] || 'image/jpeg';
-  const bin  = atob(b64);
-  const arr  = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-  return new Blob([arr], { type: mime });
-}
-
-// Compress image file → Blob (for Storage upload, not base64)
-async function compressImageToBlob(file, maxPx) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('FileReader error'));
-    reader.onload = e => {
-      img.onerror = () => reject(new Error('Image load error'));
-      img.onload = () => {
-        try {
-          const canvas = document.createElement('canvas');
-          const ratio = Math.min(maxPx / img.width, maxPx / img.height, 1);
-          canvas.width  = Math.round(img.width  * ratio);
-          canvas.height = Math.round(img.height * ratio);
-          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-          canvas.toBlob(blob => {
-            if (blob) resolve(blob);
-            else reject(new Error('canvas.toBlob returned null'));
-          }, 'image/jpeg', 0.85);
-        } catch(err) { reject(err); }
-      };
-      img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
+const AVATAR_MAX_CHARS = 150_000;   // a 200 px picture is normally 10,000 to 30,000
+const AVATAR_TOO_LARGE = '⚠️ לא הצלחנו להקטין את התמונה. בחר תמונה אחרת';
+const _avatarTooLarge = (type, value) => type === 'photo' && String(value || '').length > AVATAR_MAX_CHARS;
 
 // ══════════════════════════════════════════════════
 // AVATAR RENDERING HELPER
@@ -4860,8 +4795,9 @@ window.handleProfilePhotoEdit = async function(input) {
   const file = input.files[0];
   if (!file) return;
   if (file.size > 5 * 1024 * 1024) { toast('⚠️ תמונה גדולה מדי (מקס 5MB)'); return; }
-  const dataUrl = await compressImage(file, 200);
-  _peAvatar = { type: 'photo', value: dataUrl, isBlob: true, file };
+  let dataUrl;
+  try { dataUrl = await compressImage(file, 200); } catch (_) { toast(AVATAR_TOO_LARGE); return; }
+  _peAvatar = { type: 'photo', value: dataUrl };
   updatePeAvatarPreview();
   document.getElementById('pe-photo-preview').textContent = '✅ תמונה נטענה — לחץ "שמור" לאישור';
 };
@@ -4885,22 +4821,11 @@ window.saveProfileEdit = async function() {
   const name = document.getElementById('pe-name-input').value.trim();
   if (!name) { toast('⚠️ הכנס שם תצוגה'); return; }
 
-  let avatarValue = _peAvatar.value;
-  let avatarType  = _peAvatar.type;
-  let avatarEmoji = _peAvatar.emoji || null;
+  const avatarValue = _peAvatar.value;
+  const avatarType  = _peAvatar.type;
+  const avatarEmoji = _peAvatar.emoji || null;
 
-  // Upload photo if new blob (use already-compressed base64 → avoids re-reading file)
-  if (avatarType === 'photo' && _peAvatar.isBlob && _peAvatar.value) {
-    toast('⬆️ מעלה תמונה...');
-    try {
-      const _timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('upload timeout')), 15000));
-      avatarValue = await Promise.race([uploadAvatarPhotoFromDataUrl(_peAvatar.value), _timeout]);
-    } catch (e) {
-      console.warn('[profile-edit] photo upload failed, using base64:', e.message);
-      avatarValue = _peAvatar.value; // keep compressed base64 as fallback
-      toast('📷 תמונה נשמרה מקומית');
-    }
-  }
+  if (_avatarTooLarge(avatarType, avatarValue)) { toast(AVATAR_TOO_LARGE); return; }
 
   const updatedProfile = {
     displayName: name,
@@ -6359,6 +6284,7 @@ onAuthStateChanged(auth, async (user) => {
 
     // Warm the waitForAuthReady() cache so all subsequent calls resolve instantly
     _authUser = user;
+    setTimeout(_flushOfflineQueue, 4000);   // prices left from an earlier visit, not only after a reconnect
 
     // Load saved session
     const saved = localStorage.getItem('fsl_v2');
@@ -7230,33 +7156,30 @@ function _freshnessLabel(syncedAt) {
 // ══════════════════════════════════════════════════
 // OFFLINE DETECTION & EDIT QUEUE
 // ══════════════════════════════════════════════════
-const OFFLINE_QUEUE_KEY = 'priceEditQueue_v1';
+// R1 / BLK-3: every waiting price belongs to one identity and is never sent under another (js/offline-queue.js).
+const _offlineQueue = createOfflineQueue({
+  storage: localStorage,
+  write: (path, data) => set(ref(db, path), data),
+  read:  async path => { const s = await get(ref(db, path)); return s.exists() ? s.val() : null; },
+  currentUid: () => auth.currentUser?.uid || '',
+  isDenied: e => _isDenied(e),
+  lock: navigator.locks ? fn => navigator.locks.request('fsl-price-queue', fn) : undefined,
+});
 
 function _updateOfflineIndicator() {
   document.getElementById('offline-pill')?.classList.toggle('show', !navigator.onLine);
 }
-function _queueOfflineEdit(path, data) {
-  try {
-    const q = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
-    q.push({ path, data, queuedAt: new Date().toISOString() });
-    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(q));
-    toast('📥 המחיר יסונכרן כשהחיבור יחזור');
-  } catch(_) {}
+function _queueOfflineEdit(entry) {
+  toast(_offlineQueue.add(entry) ? '📥 המחיר יסונכרן כשהחיבור יחזור' : '❌ לא הצלחנו לשמור את המחיר בטלפון. נסה שוב כשיש חיבור');
 }
 async function _flushOfflineQueue() {
+  if (!navigator.onLine || !auth.currentUser) return;
   try {
-    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
-    if (!raw) return;
-    const q = JSON.parse(raw);
-    if (!q.length) return;
-    console.log('[offline queue] flushing', q.length, 'edits');
-    for (const entry of q) {
-      await set(ref(db, entry.path), entry.data); // throws on first failure
-    }
-    localStorage.removeItem(OFFLINE_QUEUE_KEY);
-    toast('✅ מחירים ממתינים סונכרנו');
-  } catch(e) {
-    console.warn('[offline queue] flush failed:', e.message);
+    const r = await _offlineQueue.flush();
+    if (r.sent)    toast('✅ מחירים ממתינים סונכרנו');
+    if (r.refused) toast('⚠️ מחיר שהוזן בלי חיבור לא התקבל. הזן אותו שוב אם הוא עדיין נכון');
+  } catch (e) {
+    console.warn('[offline queue] flush failed:', e?.code || 'error');
   }
 }
 window.addEventListener('online',  () => { _updateOfflineIndicator(); setTimeout(_flushOfflineQueue, 600); });
@@ -8156,7 +8079,7 @@ window.saveMp2Price = async function() {
       overridePrice: Math.round(price * 100) / 100,
       reason: null, createdAt: now, updatedAt: now, source: 'user_override',
     };
-    if (!navigator.onLine) { _queueOfflineEdit(path, data); closeMp2(); return; }
+    if (!navigator.onLine) { _queueOfflineEdit({ kind: 'personal', uid: myId, groupId: null, barcode, key: chainKey, data }); closeMp2(); return; }
     try {
       await set(ref(db, path), data);
       closeMp2();
@@ -8182,7 +8105,7 @@ window.saveMp2Price = async function() {
       submittedAt: new Date().toISOString(),
       source: 'manual',
     };
-    if (!navigator.onLine) { _queueOfflineEdit(path, data); closeMp2(); return; }
+    if (!navigator.onLine) { _queueOfflineEdit({ kind: 'family', uid: myId, groupId, barcode, key: entryId, data }); closeMp2(); return; }
     try {
       await set(ref(db, path), data);
       closeMp2();

@@ -219,6 +219,36 @@ await step('agent', async () => {
   await adm('DELETE', `agentTokens/${key}`); ck('revoked key is refused at once', (await ag('GET', null, '?groupId=' + G)).s === 401);
 });
 
+print('\nOFFLINE PRICES AND PICTURE (R1: BLK-3, BLK-1)');
+await step('offline prices', async () => {
+  const p = A.p, prices = async () => Object.values(await adm('GET', `manualPrices/${G}/${BREAD}`) || {}).map(x => [x.price, x.submittedByUserId]);
+  const queue = () => p.evaluate(() => JSON.parse(localStorage.getItem('priceEditQueue_v2') || '[]'));
+  const enter = async (price, tab) => { await p.evaluate(([bc, t]) => { openMp2(bc, 'לחם בדיקה', false, '', 0); setMp2Tab(t); }, [BREAD, tab]); await p.fill('#mp2-price-input', String(price)); await p.evaluate(() => { const s = document.getElementById('mp2-store-input'); if (s) s.value = 'מכולת'; return saveMp2Price(); }); };
+  const before = (await prices()).length;
+  await A.c.setOffline(true); await enter(4.4, 'family'); await enter(5.5, 'override');
+  const q = await queue(); ck('offline: both prices wait and name their owner', q.length === 2 && q.every(e => e.uid === A.uid), JSON.stringify(q.map(e => [e.kind, e.uid])));
+  await A.c.setOffline(false);
+  ck('back online: family price saved once under its owner', await until(async () => (await prices()).filter(x => x[0] === 4.4 && x[1] === A.uid).length === 1 && (await queue()).length === 0) && (await prices()).length === before + 1, JSON.stringify(await prices()));
+  // Another member of the SAME family signs in on the same phone while a price is waiting.
+  const inject = async (key, price) => p.evaluate(([u, g, bc, k, pr]) => localStorage.setItem('priceEditQueue_v1', JSON.stringify([{ path: `manualPrices/${g}/${bc}/${k}`, queuedAt: new Date().toISOString(), data: { barcode: bc, price: pr, submittedByUserId: u, submittedAt: new Date().toISOString(), source: 'manual' } }])), [A.uid, G, BREAD, key, price]);
+  await inject('m_old_1', 6.6); await p.evaluate(u => { localStorage.__uid = u; }, B.uid); await p.reload(); await splash(p); await main(p); await p.waitForTimeout(5200);
+  ck('another identity never sends it (same family)', !(await prices()).some(x => x[0] === 6.6) && (await queue()).length === 1, JSON.stringify(await prices()));
+  await p.evaluate(u => { localStorage.__uid = u; }, A.uid); await p.reload(); await splash(p); await main(p);
+  ck('its owner sends it at start-up, without a reconnect', await until(async () => (await prices()).some(x => x[0] === 6.6 && x[1] === A.uid), 9000) && (await queue()).length === 0);
+});
+await step('picture', async () => {
+  const p = A.p, seen = []; p.on('request', q => { if (/storage/i.test(q.url())) seen.push(new URL(q.url()).host); });
+  const png = await p.evaluate(async () => { const c = document.createElement('canvas'); c.width = c.height = 1600; const x = c.getContext('2d'); for (let i = 0; i < 400; i++) { x.fillStyle = `hsl(${i * 37 % 360} 80% 50%)`; x.fillRect(i * 71 % 1600, i * 131 % 1600, 260, 260); } return c.toDataURL('image/png').split(',')[1]; });
+  await p.evaluate(() => openProfileEdit()); await p.setInputFiles('#pe-gallery-input, input[onchange*="handleProfilePhotoEdit"]', { name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await p.waitForFunction(() => /נטענה/.test(document.getElementById('pe-photo-preview').textContent)); const t0 = Date.now(); await p.evaluate(() => saveProfileEdit());
+  const rec = () => adm('GET', `groups/${G}/members/${A.uid}`); ck('picture saved in the member record', await until(async () => (await rec())?.avatarValue?.startsWith('data:image/jpeg')) && Date.now() - t0 < 4000, Date.now() - t0);
+  const len = (await rec()).avatarValue.length; ck('picture is small', len > 500 && len < 150000, len);
+  ck('other member sees it', await B.p.waitForFunction(v => [...document.images].some(i => i.src === v) || document.body.innerHTML.includes(v.slice(0, 200)), (await rec()).avatarValue).then(() => true, () => false));
+  ck('no file-storage request', seen.length === 0, seen.join());
+  await p.evaluate(() => openProfileEdit()); await p.setInputFiles('#pe-gallery-input, input[onchange*="handleProfilePhotoEdit"]', { name: 'bad.png', mimeType: 'image/png', buffer: Buffer.from('not a picture') });
+  ck('damaged picture: message, nothing changed', await p.waitForFunction(() => /לא הצלחנו להקטין/.test(document.body.innerText)).then(() => true, () => false) && (await rec()).avatarValue.length === len); await p.evaluate(() => closeOL2('profile-edit-overlay'));
+});
+
 print('\nOFFLINE, RESTART AND UPGRADE FROM 3.2.9');
 await step('offline', async () => {
   await A.p.evaluate(() => navigator.serviceWorker.ready); await A.p.reload(); await main(A.p); ck('list survives a refresh', await until(() => card(A.p, 'חלב').isVisible()));

@@ -21,6 +21,7 @@ const APP_SHELL = [
   '/js/price-freshness.js',
   '/js/group-invites.js',
   '/js/firebase-env.js',
+  '/js/offline-queue.js',
   '/js/bp-search.js',
   '/js/store-ui.js',
   '/js/bp-intent.js',
