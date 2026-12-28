@@ -42,6 +42,16 @@ export async function sha256(text, cryptoObj = globalThis.crypto) {
 const newClaim = c => Array.from(c.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
 
 /**
+ * Our server answers { ok } or { error: 'text' }. The platform in front of it (firewall limit, time limit) answers in
+ * its own format, which must never look like a refusal: an interrupted recovery would lose its claim.
+ */
+export function readReply(status, j) {
+  if (status === 404 || status === 405) return { ok: false, error: 'not_available' };   // server without this operation
+  if (j && (j.ok === true || typeof j.error === 'string')) return j;
+  return { ok: false, error: status === 429 ? 'busy' : 'unavailable' };
+}
+
+/**
  * @param send     (body, idToken|null) => Promise<{ ok, error?, token?, retryAt? }>; rejects when there was no answer
  * @param idToken  () => Promise<string>
  */

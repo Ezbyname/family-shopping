@@ -1,5 +1,5 @@
 // tests/account-recovery.test.mjs — code engine of account recovery. Offline, no Firebase.
-import { ALPHABET, CODE_LENGTH, DAY, PENDING_KEY, newCode, formatCode, parseCode, sha256, createRecoveryClient, replaceState, dueReminder, isCutOff } from '../js/account-recovery.js';
+import { ALPHABET, CODE_LENGTH, DAY, PENDING_KEY, newCode, formatCode, parseCode, sha256, createRecoveryClient, readReply, replaceState, dueReminder, isCutOff } from '../js/account-recovery.js';
 import { RECOVERY_TEXT, recoveryText } from '../js/strings-recovery.js';
 import { isCode, isHash, replaceState as serverState } from '../api/_recovery.js';
 import { readFileSync } from 'node:fs';
@@ -50,6 +50,16 @@ function setup(answers, clock = { t: 1e12 }) { const st = box(), sent = []; cons
   const { st, client } = setup([{ ok: false, error: 'invalid' }, { ok: false, error: 'busy' }]); await client.recover(newCode(), 'a'.repeat(64)); ck('refused recovery leaves nothing behind', st.dump() === '');
   await client.recover(newCode(), 'a'.repeat(64)); ck('too many attempts: the request can still be repeated', client.interrupted() !== null);
   st.setItem(PENDING_KEY, '{broken'); ck('damaged record is ignored', client.interrupted() === null && client.settle('u', null) === null);
+}
+{
+  // FS-SEC-REC-RATE-001: the platform in front of our server (firewall limit, time limit) answers in its own format.
+  const wall = { error: { code: '429', message: 'Too Many Requests', id: 'fra1::x' } };
+  const { st, sent, client } = setup(['lost', readReply(429, wall), { ok: true, token: 'T1' }]); const old = newCode(), next = await sha256(newCode()); await client.recover(old, next);
+  const r = await client.recover(old, next); ck('I2 lost reply, then the firewall limit: "too many attempts", and the request stays repeatable', r.error === 'busy' && client.interrupted()?.next === next, [r, st.dump().length]);
+  await client.recover(old, next); ck('I2 after the limit the same claim is sent again', sent[2].claim === sent[0].claim && sent[2].next === next);
+  ck('platform error without our format: the result is unknown, never "refused"', [readReply(504, { error: { code: '504' } }), readReply(502, null), readReply(403, { error: { code: '403' } }), readReply(200, {})].every(x => x.ok === false && x.error === 'unavailable'));
+  ck('our own replies pass unchanged; a server without the operation is told apart', readReply(429, { ok: false, error: 'busy' }).error === 'busy' && readReply(403, { ok: false, error: 'wait', retryAt: 5 }).retryAt === 5 && readReply(200, { ok: true, token: 'T' }).token === 'T' && readReply(404, null).error === 'not_available' && readReply(429, null).error === 'busy');
+  ck('the app reads every reply this way', /return readReply\(r\.status, await r\.json\(\)\.catch\(\(\) => null\)\)/.test(readFileSync(new URL('app.js', root), 'utf8')));
 }
 {
   const full = createRecoveryClient({ storage: { getItem: () => null, setItem() { throw new Error('quota'); }, removeItem() {} }, idToken: async () => 'T', send: async () => { throw new Error('must not be sent'); } });

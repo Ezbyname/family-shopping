@@ -16,7 +16,7 @@ import { INVITE_ROOT, INVITE_MSG, newInviteToken, inviteLink, parseInviteInput, 
          inviteStatus, buildJoinUpdate, buildCreateUpdate, newGroupId } from './js/group-invites.js';
 import { selectFirebaseConfig } from './js/firebase-env.js';
 import { createOfflineQueue } from './js/offline-queue.js';
-import { createRecoveryClient, dueReminder, replaceState, isCutOff, DAY } from './js/account-recovery.js';
+import { createRecoveryClient, readReply, dueReminder, replaceState, isCutOff, DAY } from './js/account-recovery.js';
 import { recoveryText } from './js/strings-recovery.js';
 import { createRecoveryUi } from './js/recovery-ui.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
@@ -6278,9 +6278,7 @@ const _recoveryClient = createRecoveryClient({
   async send(body, token) {
     const r = await fetch('/api/recovery', { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(30_000),
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
-    if (r.status === 404 || r.status === 405) return { ok: false, error: 'not_available' };   // server without this operation
-    const j = await r.json();
-    return j && (j.ok === true || j.error) ? j : { ok: false, error: 'unavailable' };
+    return readReply(r.status, await r.json().catch(() => null));
   },
 });
 const _baseRecover = _recoveryClient.recover;
